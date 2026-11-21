@@ -208,3 +208,39 @@ ring holds the tone before, only zeros after, audioplay still in `audiowr`)
 and `sndpmf.sh` (the same through `drvctl -S audio0` / `drvctl -R audio0`
 without sleeping the machine).  A new stream started after such a resume
 was clean in the DMA ring.
+
+## Active playback resumes one DMA block short (host test, 2026-11-21)
+
+The lid's s2idle path suspends `audio` before `hdafg` before `hdaudio`
+(`acpi.c`, leaves first) and resumes them in the opposite order. Kernel 227
+added a controller D3 cycle before codec restore. Kernel 230 includes that
+change and preserves the track sequence, but still restarts a busy play
+mixer with `force=true`. The ordinary first write uses `false`.
+
+For HDA, `trigger_output` starts DMA on the whole cyclic ring. A forced
+start used to prepare only block 0. Each completion consumes one block
+and mixes one, so the missing block of lead is never made up. If DMA has
+already fetched the beginning of block 1 when the CPU refills it, those
+samples are from before suspend. On subsequent laps DMA can fetch samples
+from the preceding lap. A CPU dump after refill sees the new samples.
+This can repeat at the 10 ms block interval without a lost interrupt.
+
+`sh userland/hdaudio-test/test-mixer-resume.sh` extracts the PM callbacks,
+mixer start/halt and completion handler from `audio.c`. The mock fetches
+the first frame of each successive slot before servicing one completion.
+Against 230: active resume had 120 stale starts in 120 periods; idle
+resume followed by a normal write had 0 in 120. This tests a possible
+ordering, not the fetch timing or audible output on the Nano.
+
+`audio_pmixer_start` now primes two blocks for cyclic output, including on
+resume; per-block `start_output` drivers can still force a one-block start.
+Both test paths had 0 stale starts in 120 periods with the change. The
+#189 controller accounting tests also passed. No codec verbs or PCI power
+sequence were changed.
+
+On hardware the useful distinction is whether the buzz survives a full
+stream stop and immediate ordinary write, before the controller has time
+to enter runtime D3. That restores the two-block lead even on #230/#231.
+If a genuinely fresh stream still buzzes, this defect alone cannot explain
+it; compare controller error counters and the analog output before and
+after runtime power cycling. A later ring snapshot alone cannot decide.

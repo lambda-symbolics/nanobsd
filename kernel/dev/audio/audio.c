@@ -5585,8 +5585,13 @@ audio_pmixer_start(struct audio_softc *sc, bool force)
 	    mixer->hwbuf.head, mixer->hwbuf.used, mixer->hwbuf.capacity,
 	    force ? " force" : "");
 
-	/* Need two blocks to start normally. */
-	minimum = (force) ? 1 : 2;
+	/*
+	 * A triggered ring moves on to the next block without waiting for
+	 * audio_pintr.  Prime that block too, even on a forced start (e.g.
+	 * resume).  Each completion replaces only one block, so starting a
+	 * block short would race DMA on every refill.
+	 */
+	minimum = (force && sc->hw_if->trigger_output == NULL) ? 1 : 2;
 	while (mixer->hwbuf.used < mixer->frames_per_block * minimum) {
 		audio_pmixer_process(sc);
 	}
