@@ -17,7 +17,7 @@
 ;; refresh it once whenever something below still has to be installed.
 (defconst mag/packages
   '(meow vertico orderless marginalia consult corfu smartparens drag-stuff
-    rust-mode sly org-appear org-auto-tangle eat magit))
+    rust-mode sly org-appear org-auto-tangle eat magit markdown-mode))
 (unless (seq-every-p #'package-installed-p mag/packages)
   (package-refresh-contents))
 
@@ -275,6 +275,22 @@
 (global-set-key (kbd "C-s-3") (lambda () (interactive) (mag/insert-org-src-block "asm")))
 (global-set-key (kbd "C-s-4") (lambda () (interactive) (mag/insert-org-src-block "sh")))
 (global-set-key (kbd "C-s-b") #'mag/insert-org-src-block)
+
+;;; Markdown
+
+;; README files open in gfm-mode (GitHub-flavoured Markdown), other Markdown
+;; files in markdown-mode.  Code blocks are highlighted in the mode of their
+;; language.  M-<left> and M-<right> switch buffers, as in Org, instead of
+;; promoting and demoting headings.
+(use-package markdown-mode
+  ;; Each entry goes to the front of auto-mode-alist, so README comes last.
+  :mode (("\\.\\(md\\|markdown\\|mkd\\)\\'" . markdown-mode)
+         ("README\\.md\\'" . gfm-mode))
+  :custom
+  (markdown-fontify-code-blocks-natively t)
+  :config
+  (define-key markdown-mode-map (kbd "M-<left>") #'previous-buffer)
+  (define-key markdown-mode-map (kbd "M-<right>") #'next-buffer))
 
 ;;; Terminal
 
