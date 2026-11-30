@@ -1,0 +1,8 @@
+#!/bin/sh
+# invoked by /etc/powerd/scripts/hotkey_button on the X1 call key
+# (pickup-phone, HKEY 0x1318, kernel 232): focus the column on the left.
+# The key arrives through ACPI, not wskbd, so Mahogany also hears of the
+# activity through idle-poke.
+MAHOGANY_SOCKET=/var/run/user/1000/mahogany.sock \
+    /usr/local/bin/mahoganyctl '(progn (idle-poke) (strip-focus-left))' >/dev/null 2>&1
+exit 0

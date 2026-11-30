@@ -101,7 +101,9 @@ typedef struct thinkpad_softc {
 #define	TP_PSW_BLUETOOTH_BUTTON	22
 #define	TP_PSW_KEYBOARD_BUTTON	23
 #define	TP_PSW_MIC_MUTE		24	/* LISPBSD: FnF4, "mic-mute" */
-#define	TP_PSW_LAST		25
+#define	TP_PSW_PICKUP_PHONE	25	/* LISPBSD: F10, "pickup-phone" */
+#define	TP_PSW_HANGUP_PHONE	26	/* LISPBSD: F11, "hangup-phone" */
+#define	TP_PSW_LAST		27
 
 	struct sysmon_pswitch	sc_smpsw[TP_PSW_LAST];
 	bool			sc_smpsw_valid;
@@ -159,6 +161,8 @@ typedef struct thinkpad_softc {
 #define	THINKPAD_NOTIFY_Bluetooth	0x314
 #define	THINKPAD_NOTIFY_Keyboard	0x315
 #define	THINKPAD_NOTIFY_MicMute		0x01b	/* LISPBSD */
+#define	THINKPAD_NOTIFY_PickupPhone	0x318	/* LISPBSD: X1 Gen 9 call keys */
+#define	THINKPAD_NOTIFY_HangupPhone	0x319
 
 #define	THINKPAD_CMOS_BRIGHTNESS_UP	0x04
 #define	THINKPAD_CMOS_BRIGHTNESS_DOWN	0x05
@@ -426,6 +430,8 @@ thinkpad_attach(device_t parent, device_t self, void *opaque)
 	psw[TP_PSW_KEYBOARD_BUTTON].smpsw_name	= PSWITCH_HK_KEYBOARD_BUTTON;
 #endif /* THINKPAD_NORMAL_HOTKEYS */
 	psw[TP_PSW_MIC_MUTE].smpsw_name		= "mic-mute";
+	psw[TP_PSW_PICKUP_PHONE].smpsw_name	= "pickup-phone";
+	psw[TP_PSW_HANGUP_PHONE].smpsw_name	= "hangup-phone";
 
 	for (i = 0; i < TP_PSW_LAST; i++) {
 		/* not supported yet */
@@ -550,6 +556,20 @@ thinkpad_get_hotkeys(void *opaque)
 			if (sc->sc_smpsw_valid == false)
 				break;
 			sysmon_pswitch_event(&sc->sc_smpsw[TP_PSW_MIC_MUTE],
+			    PSWITCH_EVENT_PRESSED);
+			break;
+		case THINKPAD_NOTIFY_PickupPhone:
+			/* LISPBSD: powerd runs /etc/powerd/actions/pickup-phone */
+			if (sc->sc_smpsw_valid == false)
+				break;
+			sysmon_pswitch_event(&sc->sc_smpsw[TP_PSW_PICKUP_PHONE],
+			    PSWITCH_EVENT_PRESSED);
+			break;
+		case THINKPAD_NOTIFY_HangupPhone:
+			/* LISPBSD: powerd runs /etc/powerd/actions/hangup-phone */
+			if (sc->sc_smpsw_valid == false)
+				break;
+			sysmon_pswitch_event(&sc->sc_smpsw[TP_PSW_HANGUP_PHONE],
 			    PSWITCH_EVENT_PRESSED);
 			break;
 		case THINKPAD_NOTIFY_BrightnessUp:
