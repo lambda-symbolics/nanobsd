@@ -1,0 +1,48 @@
+# $NetBSD: Makefile,v 1.127 2026/07/23 09:26:53 wiz Exp $
+
+DISTNAME=	Remmina-v1.4.39
+PKGNAME=	${DISTNAME:tl:S/-v/-/1}
+PKGREVISION=	15
+CATEGORIES=	net
+MASTER_SITES=	${MASTER_SITE_GITLAB:=Remmina/}
+GITLAB_PROJECT=	Remmina
+GITLAB_RELEASE=	v${PKGVERSION_NOREV}
+
+MAINTAINER=	pkgsrc-users@NetBSD.org
+HOMEPAGE=	https://www.remmina.org/
+COMMENT=	Remote desktop client based on GTK+
+LICENSE=	gnu-gpl-v2
+
+USE_LANGUAGES=	c99 c++
+
+USE_TOOLS+=	pkg-config msgmerge
+
+REPLACE_SH+=	data/desktop/remmina-file-wrapper.in
+
+CMAKE_CONFIGURE_ARGS+=	-DWITH_WWW=OFF
+# LISPBSD: no Python wrapper, Spice, KWallet or libsecret (D-Bus) plugins,
+# and no news, statistics or tips fetched from remmina.org
+CMAKE_CONFIGURE_ARGS+=	-DWITH_PYTHONLIBS=OFF -DWITH_KF5WALLET=OFF
+CMAKE_CONFIGURE_ARGS+=	-DWITH_LIBSECRET=OFF -DWITH_SPICE=OFF
+CMAKE_CONFIGURE_ARGS+=	-DWITH_NEWS=OFF -DWITH_STATS=OFF -DWITH_TIP=OFF
+
+CFLAGS.NetBSD+=		-D_NETBSD_SOURCE # for NI_MAXSERV constant
+LDFLAGS.SunOS+=		-lsocket -lnsl
+LDFLAGS.NetBSD+=	-rdynamic
+
+.include "options.mk"
+.include "../../devel/cmake/build.mk"
+.include "../../graphics/hicolor-icon-theme/buildlink3.mk"
+.include "../../net/freerdp2/buildlink3.mk"
+.include "../../net/libvncserver/buildlink3.mk"
+.include "../../print/libcups/buildlink3.mk"
+.include "../../security/libgcrypt/buildlink3.mk"
+.include "../../security/libsodium/buildlink3.mk"
+.include "../../security/libssh/buildlink3.mk"
+.include "../../security/openssl/buildlink3.mk"
+.include "../../textproc/json-glib/buildlink3.mk"
+.include "../../www/curl/buildlink3.mk"
+.include "../../x11/gtk3/buildlink3.mk"
+.include "../../x11/vte3/buildlink3.mk"
+.include "../../mk/pthread.buildlink3.mk"
+.include "../../mk/bsd.pkg.mk"
