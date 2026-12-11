@@ -1,0 +1,16 @@
+--- kern/vfs_vnode.c
++++ kern/vfs_vnode.c
+@@ -177 +177,2 @@
+ #include <sys/threadpool.h>
++#include <sys/vfs_s2idle.h>
+@@ -745,2 +745,8 @@
+-			kpause("vrele", false, MAX(1, mstohz(10)),
+-			    &vdrain_lock);
++			if (vfs_s2idle_vrele_held()) {
++				mutex_exit(&vdrain_lock);
++				vfs_s2idle_vrele_wait();
++				mutex_enter(&vdrain_lock);
++			} else {
++				kpause("vrele", false, MAX(1, mstohz(10)),
++				    &vdrain_lock);
++			}

@@ -4,6 +4,7 @@
 __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <sys/param.h>
+#include <sys/condvar.h>
 #include <sys/errno.h>
 #include <sys/fstrans.h>
 #include <sys/kmem.h>
@@ -22,6 +23,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 static kmutex_t vfs_s2idle_lock;
 static size_t vfs_s2idle_mountops;
 static struct lwp *vfs_s2idle_owner;
+static kcondvar_t vfs_s2idle_vrele_cv;
+static bool vfs_s2idle_vrele_parked;
 /* Published once during VFS initialization, before runtime mount activity. */
 static bool vfs_s2idle_ready;
 
@@ -31,7 +34,33 @@ vfs_s2idle_init(void)
 
 	KASSERT(!vfs_s2idle_ready);
 	mutex_init(&vfs_s2idle_lock, MUTEX_DEFAULT, IPL_NONE);
+	cv_init(&vfs_s2idle_vrele_cv, "s2idlevr");
 	vfs_s2idle_ready = true;
+}
+
+bool
+vfs_s2idle_vrele_held(void)
+{
+	bool held;
+
+	if (!vfs_s2idle_ready)
+		return false;
+	mutex_enter(&vfs_s2idle_lock);
+	held = vfs_s2idle_vrele_parked;
+	mutex_exit(&vfs_s2idle_lock);
+	return held;
+}
+
+void
+vfs_s2idle_vrele_wait(void)
+{
+
+	if (!vfs_s2idle_ready)
+		return;
+	mutex_enter(&vfs_s2idle_lock);
+	while (vfs_s2idle_vrele_parked)
+		cv_wait(&vfs_s2idle_vrele_cv, &vfs_s2idle_lock);
+	mutex_exit(&vfs_s2idle_lock);
 }
 
 int
@@ -79,13 +108,26 @@ vfs_s2idle_barrier_enter(void)
 }
 
 static void
+vfs_s2idle_vrele_park(void)
+{
+
+	mutex_enter(&vfs_s2idle_lock);
+	KASSERT(vfs_s2idle_owner == curlwp);
+	KASSERT(!vfs_s2idle_vrele_parked);
+	vfs_s2idle_vrele_parked = true;
+	mutex_exit(&vfs_s2idle_lock);
+}
+
+static void
 vfs_s2idle_barrier_exit(void)
 {
 
 	mutex_enter(&vfs_s2idle_lock);
 	KASSERT(vfs_s2idle_owner == curlwp);
 	KASSERT(vfs_s2idle_mountops == 0);
+	vfs_s2idle_vrele_parked = false;
 	vfs_s2idle_owner = NULL;
+	cv_broadcast(&vfs_s2idle_vrele_cv);
 	mutex_exit(&vfs_s2idle_lock);
 }
 
@@ -246,6 +288,7 @@ vfs_suspend_all(struct vfs_s2idle_mount **mpp, size_t *nmpp)
 	if (nmounts == 0) {
 		if (mounts != NULL)
 			kmem_free(mounts, capacity * sizeof(*mounts));
+		vfs_s2idle_vrele_park();
 		return 0;
 	}
 	/* Allocate the final session before stopping filesystem transactions. */
@@ -317,6 +360,7 @@ vfs_suspend_all(struct vfs_s2idle_mount **mpp, size_t *nmpp)
 		}
 	}
 
+	vfs_s2idle_vrele_park();
 	*mpp = mounts;
 	*nmpp = nmounts;
 	return 0;

@@ -63,7 +63,109 @@ With Wi-Fi retained, two further 60 s holds reached S0ix for 56.8 and
 43.4 s. The second had fewer interrupts at both the CPU0 timer (516 vs
 650) and iwx0 (162 vs 220). These counts from =vmstat -i= include entry
 and resume. They cannot identify a device drawing power inside the hold.
-The next useful measurement is to compare the platform power-management
-counters for the individual low-power states or blockers *inside* good
-and bad holds, alongside the in-hold interrupt deltas. There is no basis
-yet for a kernel rollback or a change to the Wi-Fi boot policy.
+To distinguish the two holds I traced the timer requests inside the hold.
+
+* Which CPU wakes during a bad hold?
+On Dec 8 and 10 the package spent 7% of the hold in PC2 and 5% in PC8.
+It spent less than 1% in PC3. The same set of devices was suspended in
+several good and bad holds. Both results occurred whether or not the
+USB controllers were already suspended before entry.
+
+I counted callouts, device interrupts and LAPIC one-shot requests between
+the two LPIT reads in =acpi_enter_freeze=. Each 24 s trace had one opening
+and one closing edge. The first reached 94% S0ix and had 167 IWX IRQs.
+Three later traces reached 82–85% S0ix and had 63–125 IWX IRQs. They
+lacked the PC2/PC8 signature of the overnight holds.
+
+Without DTrace, the overnight signature returned. I changed only
+=machdep.cidle.forceskip= between four timed suspends. A value of 50
+requests a half-second one-shot in place of the ordinary callout deadline.
+I used the TSC at 2.112 GHz to measure elapsed hold time. The 130 wake
+polls took longer with the forced interval. I counted CPU4 timer IRQs
+with =vmstat -e= around the whole transaction, including entry and exit.
+
+| Requested ticks | Hold (s) | PC2 | PC8 | PC10 | S0ix | CPU4 timer IRQs | Battery (Wh) |
+|-----------------+----------+-----+-----+------+------+-----------------+--------------|
+| default         |    130.0 |  6% |  5% |  85% |  70% |            9781 |         0.04 |
+| 50              |    155.1 |  0% |  0% |  97% |  97% |             182 |         0.07 |
+| 50              |    152.8 |  0% |  0% |  97% |  97% |             138 |         0.04 |
+| default         |    132.5 |  5% |  5% |  84% |  69% |            8418 |         0.06 |
+
+CPU4 also took 9787 clock soft interrupts in the first default run and
+114 in the first forced run. Changing the deadline removed the repeated
+wakes and restored deep residency. Restoring the default brought both
+back. The short battery measurements do not establish the watts saved.
+I did not enable the forced interval as a fix: it delays unrelated timers.
+
+* The deferred vnode release worker
+I traced who set timeouts of at most three ticks. In a bad 22 s hold,
+=vrele_task= requested a one-tick =kpause= 1602 times through
+=sleepq_block= (847 on CPU0, 484 on CPU4 and 271 on CPU1). In the clean
+22 s hold there were no such calls. Both traces had exactly two LPIT
+edges. The callback was =sleepq_timeout=. The CPUs that ran the worker
+also had the most zero-tick results from =callout_next_ticks=.
+
+The call site is =vrele_task+0xa6= in kernel #232. In
+=/usr/src/sys/kern/vfs_vnode.c=, the worker tries =fstrans_start_nowait=
+on the mount for each deferred vnode. If any transaction cannot start,
+it sleeps for 10 ms and scans the queue again. A suspended mount cannot
+admit that transaction until thaw. A pending release therefore produces
+repeated CPU wakes for as long as the barrier is held. An empty queue
+needs no retry. The trace identifies the worker, not a particular mount
+or the process that originally dropped the reference.
+
+To reproduce the trace on #232, arm a 22 s kernel timeout and require
+=freeze_fsbarrier=2=. Run =dtrace -q -s vrele-trace.d -c
+'/usr/local/bin/s0ix suspend'= as root. Require exactly one =edge 1= and
+one =edge 0=, then restore the timeout. Do not use the DTrace child wrapper
+for long holds: the DTrace watchdog can abort and interrupt wrapper cleanup.
+
+I also reproduced the loop in a disposable NetBSD 11 guest on FFS, without
+a battery, IWX or the Nano firmware. I added a =queue_release= option to
+=tests/s2idle-native=. It takes the final reference to a test file before
+suspend and calls =vrele_async= on it after all four mounts are suspended.
+On the unmodified LISPBSD kernel I counted 500 retries in a five-second
+hold and one completed release after thaw. This case does not require GEFS.
+
+* Fix and native verification
+I changed the skipped-pass path in =vrele_task= to wait on a condition
+variable during a completed all-mount hold. The queue iterator and
+=vdrain_lock= are both released before the wait. The worker rechecks
+the hold under the same mutex used to clear it and wake the worker at
+barrier exit. If thaw happened before the wait, it rescans immediately.
+Admission, sync, rollback and the ordinary 10 ms retry outside a hold
+are unchanged.
+
+I built and booted the patched GENERIC kernel in the same FFS guest.
+In each of two five-second tests with one queued reference, I counted
+one wait, zero timed retries and one release after the hold. There was
+no release during either hold. Without an injected reference there was
+no wait or retry. All four mounts resumed without error. I wrote,
+synced, read and unlinked a file on FFS after thaw. After I booted the
+original guest kernel again, I counted zero retries in the control and
+500 with the queued reference. I did not install the kernel on the Nano.
+
+* How much power did the repeated wakes cost?
+I repeated the deadline test on #232 without DTrace. Two runs had paired
+charge readings. I used the TSC for hold time and the full interval
+between the charge readings for battery power.
+
+| Deadline | Hold (s) | PC10 | S0ix | Package W | Elapsed (s) | Battery before/after (Wh) | Endpoint W |
+|----------+----------+------+------+-----------+-------------+---------------------------+------------|
+| default  |    420.1 |  83% |  64% |     0.268 |         422 |             13.97 / 13.77 |       1.71 |
+| 50 ticks |    285.1 |  98% |  98% |     0.191 |         287 |             13.77 / 13.68 |       1.13 |
+
+The observed difference was 0.58 W at the battery and 0.077 W in the
+package. The second hold ended on an external wake. One gauge increment
+was 0.085 W in the first interval and 0.125 W in the second. These are
+endpoint estimates. I had no independent continuous power measurement.
+The override delayed all callouts, so the 0.58 W is not a measurement of
+the vnode fix. Differences at comparable residency on other nights also
+need a separate explanation.
+
+The third run ended after 16 s without a charge pair. The fourth had a
+freeze entry but no recorded resume before a reboot at 21:06. I found no
+new dump in =/var/crash= and could not establish the reason for the
+reboot. I stopped hardware testing. After boot, SSH worked on #232,
+=freeze_timeout= and =forceskip= were zero, =freeze_fsbarrier= was 2 and
+there was no =s0ix.lock=.

@@ -64,6 +64,7 @@ entered the barrier.
 - =kernel/kern/vfs_s2idle.c=: generic all-mount barrier and unwind.
 - =kernel/sys/vfs_s2idle.h=: kernel API used by ACPI and filesystem code.
 - =kernel/kern/vfs_mount_s2idle.patch=: mount-operation hooks and iterator status.
+- =kernel/kern/vfs_vnode_s2idle.patch=: wait for thaw after a skipped deferred vnode release.
 - =kernel/dev/acpi/acpi.c=: barrier placement and post-device resume.
 
 * Verification
@@ -81,9 +82,34 @@ the earlier iterator change: replace an older application rather than applying
 the full patch twice. It now modifies =kern/vfs_syscalls.c= as well as
 =kern/vfs_mount.c= and =sys/mount.h=.
 The helper returns =ENXIO= if the new VFS initialization hook is missing.
+Apply =kernel/kern/vfs_vnode_s2idle.patch= from the same directory. This
+separate patch changes =kern/vfs_vnode.c=. After a skipped pass, the
+worker drops =vdrain_lock= and waits for thaw if every mount has been
+suspended and synced. Outside a completed hold it uses the usual retry.
 
-The admission redesign has host checks only. Native build and laptop testing
-are pending.
+I tested the deferred release in a disposable four-mount FFS guest. See
+[[file:suspend-drain-2026-12-11.org][the December test results]]. For the queued case, create an unused regular
+file named =/s2idle-vrele-test= on the root filesystem. Build the module
+in =tests/s2idle-native/= with matching headers. From that directory,
+trace the module load and allow one second after return to observe the
+release. Run these commands as root in the test guest:
+
+#+begin_src sh
+dtrace -q -s check-vrele.d -c './run-queued.sh'
+#+end_src
+
+Use this executable =run-queued.sh=:
+
+#+begin_src sh
+#!/bin/sh
+set -eu
+modload -b queue_release=true -i seconds=5 ./s2idletest.kmod
+sleep 1
+modunload s2idletest
+#+end_src
+
+For the control, use =queue_release=false=. The module exercises VFS
+suspension. It does not enter ACPI sleep.
 
 * Earlier native verification (before the admission redesign)
 

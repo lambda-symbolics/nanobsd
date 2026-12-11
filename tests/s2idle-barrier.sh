@@ -16,6 +16,7 @@ cat >"$tmp/test-kernel.h" <<'EOF'
 #include <stdlib.h>
 
 typedef struct fake_mutex kmutex_t;
+typedef struct fake_condvar kcondvar_t;
 typedef struct fake_iterator mount_iterator_t;
 struct mount;
 struct lwp;
@@ -41,6 +42,9 @@ void mutex_init(kmutex_t *, int, int);
 void mutex_enter(kmutex_t *);
 int mutex_tryenter(kmutex_t *);
 void mutex_exit(kmutex_t *);
+void cv_init(kcondvar_t *, const char *);
+void cv_wait(kcondvar_t *, kmutex_t *);
+void cv_broadcast(kcondvar_t *);
 int vfs_trybusy(struct mount *);
 void vfs_unbusy(struct mount *);
 int vfs_suspend(struct mount *, int);
@@ -57,7 +61,7 @@ cat >"$tmp/sys/cdefs.h" <<'EOF'
 #define __KERNEL_RCSID(n, s)
 #endif
 EOF
-for h in param.h errno.h fstrans.h kmem.h lwp.h mount.h mutex.h systm.h; do
+for h in param.h condvar.h errno.h fstrans.h kmem.h lwp.h mount.h mutex.h systm.h; do
     printf '#include "../test-kernel.h"\n' >"$tmp/sys/$h"
 done
 cat >"$tmp/sys/types.h" <<'EOF'

@@ -12,12 +12,50 @@
 #define MAX_MOUNTS 64
 #define MAX_EVENTS 256
 
+struct fake_condvar {
+	pthread_cond_t native;
+	atomic_uint waiters;
+};
+
 struct fake_mutex {
 	int held;
 	int id;
 	/* Used only by the admission gate, not the mock updater locks. */
 	pthread_mutex_t native;
 };
+
+static void fail(const char *);
+
+void
+cv_init(struct fake_condvar *cv, const char *name)
+{
+	(void)name;
+	if (pthread_cond_init(&cv->native, NULL) != 0)
+		fail("pthread_cond_init");
+	atomic_init(&cv->waiters, 0);
+}
+
+void
+cv_wait(struct fake_condvar *cv, struct fake_mutex *mtx)
+{
+
+	if (!mtx->held)
+		fail("cv_wait without mutex");
+	atomic_fetch_add(&cv->waiters, 1);
+	mtx->held = 0;
+	if (pthread_cond_wait(&cv->native, &mtx->native) != 0)
+		fail("pthread_cond_wait");
+	mtx->held = 1;
+	atomic_fetch_sub(&cv->waiters, 1);
+}
+
+void
+cv_broadcast(struct fake_condvar *cv)
+{
+
+	if (pthread_cond_broadcast(&cv->native) != 0)
+		fail("pthread_cond_broadcast");
+}
 
 struct mount {
 	struct mount *mnt_lower;
@@ -276,6 +314,8 @@ fake_sync(struct mount *mp, int flags, void *cred)
 {
 	(void)flags;
 	(void)cred;
+	if (vfs_s2idle_vrele_held())
+		fail("vrele parked before sync completed");
 	if (mp->backing != NULL && mp->backing->suspended)
 		fail("sync attempted through a suspended backing filesystem");
 	if (mp->id == sync_failure)
@@ -333,6 +373,8 @@ static void
 assert_clean(void)
 {
 	if (vfs_s2idle_owner != NULL || vfs_s2idle_mountops != 0 ||
+	    vfs_s2idle_vrele_parked ||
+	    atomic_load(&vfs_s2idle_vrele_cv.waiters) != 0 ||
 	    vfs_s2idle_lock.held)
 		fail("mount admission gate leaked");
 	if (fake_global_held || nallocations != 0 || iterator_live)
@@ -544,6 +586,48 @@ test_concurrent_admission(void)
 	assert_clean();
 }
 
+static atomic_bool vrele_wait_returned;
+
+static void *
+vrele_waiter(void *arg)
+{
+
+	(void)arg;
+	vfs_s2idle_vrele_wait();
+	atomic_store(&vrele_wait_returned, true);
+	return NULL;
+}
+
+static void
+test_vrele_park(void)
+{
+	pthread_t thread;
+	struct vfs_s2idle_mount *session;
+	size_t nsession;
+
+	reset_case(1);
+	if (vfs_suspend_all(&session, &nsession) != 0 ||
+	    !vfs_s2idle_vrele_held())
+		fail("completed hold did not park vrele");
+	atomic_store(&vrele_wait_returned, false);
+	if (pthread_create(&thread, NULL, vrele_waiter, NULL) != 0)
+		fail("pthread_create");
+	for (unsigned i = 0;
+	    atomic_load(&vfs_s2idle_vrele_cv.waiters) == 0; i++) {
+		if (i == 100000)
+			fail("vrele wait did not park");
+		sched_yield();
+	}
+	if (atomic_load(&vrele_wait_returned))
+		fail("vrele wait returned during hold");
+	vfs_resume_all(session, nsession);
+	if (pthread_join(thread, NULL) != 0)
+		fail("pthread_join");
+	if (!atomic_load(&vrele_wait_returned))
+		fail("vrele wait did not wake on resume");
+	assert_clean();
+}
+
 int
 main(void)
 {
@@ -564,6 +648,7 @@ main(void)
 	test_backing_alias();
 	test_failures();
 	test_concurrent_admission();
+	test_vrele_park();
 	puts("s2idle behavioral protocol checks passed");
 	return 0;
 }

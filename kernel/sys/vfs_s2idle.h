@@ -33,6 +33,13 @@ int	vfs_s2idle_mount_enter(void);
 void	vfs_s2idle_mount_exit(void);
 
 /*
+ * Return true if a completed all-mount hold parks the deferred vrele worker.
+ * The worker calls vfs_s2idle_vrele_wait() after it releases the vnode LRU lock.
+ */
+bool	vfs_s2idle_vrele_held(void);
+void	vfs_s2idle_vrele_wait(void);
+
+/*
  * Suspend every mounted filesystem as one transaction session. The helper
  * first excludes mount administration, then retains busy mount holds, updater
  * locks and the VFS suspension lock. Admission returns EBUSY if a mount
