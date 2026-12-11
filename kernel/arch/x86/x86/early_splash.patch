@@ -1,0 +1,69 @@
+--- arch/x86/include/genfb_machdep.h
++++ arch/x86/include/genfb_machdep.h
+@@ -32,2 +32,3 @@
+ int	x86_genfb_init(void);
+ int	x86_genfb_cnattach(void);
++bool	x86_genfb_splash(void);
+--- arch/x86/x86/genfb_machdep.c
++++ arch/x86/x86/genfb_machdep.c
+@@ -53,1 +53,2 @@
+ #include <dev/wsfb/genfbvar.h>
++#include <dev/splash/splash.h>
+@@ -200,1 +201,31 @@
++#ifdef SPLASHSCREEN
++/* Paint the firmware console before the display driver attaches. */
++bool
++x86_genfb_splash(void)
++{
++	const struct rasops_info *ri = &x86_genfb_console_screen.scr_ri;
++	struct splash_info si = { 0 };
++
++	/* splash_render32 writes BGRX. Use the bases before text centering. */
++	if (ri->ri_origbits == NULL || ri->ri_hworigbits == NULL ||
++	    ri->ri_depth != 32 || ri->ri_rpos != 16 || ri->ri_gpos != 8 ||
++	    ri->ri_bpos != 0 || ri->ri_rnum != 8 || ri->ri_gnum != 8 ||
++	    ri->ri_bnum != 8 || ri->ri_width <= 0 || ri->ri_height <= 0 ||
++	    ri->ri_stride <= 0 || ri->ri_width > ri->ri_stride / 4 ||
++	    ri->ri_height > INT_MAX / ri->ri_stride || (ri->ri_stride & 3))
++		return false;
++
++	si.si_bits = ri->ri_origbits;
++	si.si_hwbits = ri->ri_hworigbits;
++	si.si_depth = ri->ri_depth;
++	si.si_width = ri->ri_width;
++	si.si_height = ri->ri_height;
++	si.si_stride = ri->ri_stride;
++	if (splash_render(&si, SPLASH_F_CENTER | SPLASH_F_FILL) != 0)
++		return false;
++	aprint_normal("LispBSD: early splash %dx%d\n", si.si_width, si.si_height);
++	return true;
++}
++#endif
++
+ #else	/* NWSDISPLAY > 0 && NGENFB > 0 */
+--- kern/init_main.c
++++ kern/init_main.c
+@@ -223,1 +223,6 @@
+ #include <dev/splash/splash.h>
++#if defined(__amd64__) && defined(SPLASHSCREEN)
++#include "genfb.h"
++#include "wsdisplay.h"
++#include <arch/x86/include/genfb_machdep.h>
++#endif
+@@ -766,2 +771,9 @@
+ configure(void)
+ {
++	bool splash = false;
++
++#if defined(__amd64__) && defined(SPLASHSCREEN) && NGENFB > 0 && NWSDISPLAY > 0
++	if ((boothowto & (AB_SILENT | AB_VERBOSE | AB_DEBUG | RB_SINGLE |
++	    RB_ASKNAME | RB_USERCONF | RB_KDB)) == AB_SILENT)
++		splash = x86_genfb_splash();
++#endif
+@@ -775,1 +787,2 @@
+-	config_twiddle_init();
++	if (!splash)
++		config_twiddle_init();
+@@ -786,1 +799,1 @@
+-	if ((boothowto & (AB_SILENT|AB_VERBOSE)) == AB_SILENT) {
++	if (!splash && (boothowto & (AB_SILENT|AB_VERBOSE)) == AB_SILENT) {

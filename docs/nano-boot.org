@@ -1,0 +1,40 @@
+#+title: Booting LispBSD on the X1 Nano
+
+* Boot menu
+The menu timeout is three seconds. Choose 2 to boot the previous working
+kernel, #232. Choose 4 for the same kernel with console diagnostics and
+no splash. The default is #233. The backups of =/boot.cfg= and
+=/etc/rc.conf= are in =/root/boot233/old/= on the Nano.
+
+* When the logo appears
+The kernel used to draw the lambda at =intelfb0= attachment, after the
+root disk and USB devices had been found. By the time =init= could run,
+most of the wait was over.
+
+On the default silent boot, the kernel now draws =/lambda.png= on the
+EFI framebuffer before device discovery. It uses the original framebuffer
+addresses, before the offset for the centered text console. If rendering
+fails, the kernel uses the usual text indicator. Verbose and single-user
+boots skip the early splash. The existing display driver and rc splash
+use the same image and placement. The rc splash ends before console login.
+
+To rebuild from NetBSD 11, apply =kernel/arch/x86/x86/early_splash.patch=
+with =patch -p0= from =sys/= in addition to the LispBSD overlays. Kernel
+#233 also includes the [[file:s2idle-fs-barrier.org][deferred vnode release fix]].
+
+* Clock setting
+The previous boot ran =ntpdate= before the Wi-Fi lease and reported a
+failure in =/var/run/rc.log=. I disabled that invocation. The existing
+=/etc/dhcpcd.exit-hook= runs =ntpdate= in the background on =BOUND= and
+=REBOOT=.
+
+* Hardware check, December 11
+On the first boot of #233 I saw =LispBSD: early splash 2160x1350= in
+=dmesg= at 1.000000, before =mainbus0=. The Intel framebuffer attached
+at 6.549257. The difference is about 5.5 seconds of earlier rendering.
+I checked this over SSH, so I could not see the physical display during
+the handoff.
+
+The menu wait fell from five to three seconds. On both boots, =/etc/rc=
+took about two seconds. On #233 it finished without reported failures.
+I verified that the splash process had exited and Mahogany was running.
