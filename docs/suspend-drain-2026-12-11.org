@@ -1,0 +1,69 @@
+#+title: Battery drain with the Nano's lid closed, 2026-12-11
+
+* Actual lid suspends
+The Nano ran kernel #232. I paired the kernel message that contains
+=hold pc10= with the =s0ix: resumed after= message from the same wake in
+=/var/log/messages=. The kernel message contains the percentage of time
+in package C10. For the percentage of time in platform S0ix, I divided
+=slp_s0 delta= by the LPIT counter frequency (8197 Hz) and then by the
+elapsed seconds. The elapsed time includes entry and exit. I calculated
+mean battery power from the difference between the two charge readings.
+
+| Wake (local time) | Elapsed | Charge before/after (Wh) | Mean W | PC10 | SLP_S0 |
+|-------------------+---------+--------------------------+--------+------+--------|
+| Dec 8 10:11       | 39872 s | 24.85 / 7.23             |   1.59 |  83% |    64% |
+| Dec 9 16:22       |  9788 s | 37.78 / 35.28            |   0.92 |  98% |    96% |
+| Dec 10 18:17      | 74604 s | 38.66 / 3.18             |   1.71 |  84% |    65% |
+| Dec 11 19:40      |  7281 s | 21.09 / 19.12            |   0.97 |  98% |    96% |
+
+On Dec 10 the kernel recorded one hold. Its SLP_S0 counter advanced by
+396775887 ticks (13 h 27 min) in 20 h 43 min. At 1.71 W an eight-hour
+night uses about 13.7 Wh, or 32% of the last full capacity (42.14 Wh).
+
+The installed boot policy keeps Wi-Fi associated during suspend. This
+setting dates to September (9d164bb). See [[file:power-levers.org][the earlier Wi-Fi tests]]: those
+were on AC power. The Dec 11 good and bad holds had identical latched PMC
+status words at deepest entry. That snapshot cannot tell how often the
+platform left the state. The IWX timeout also occurs in both kinds of hold.
+On Dec 11 at 14:45 and 16:02, the mean battery draw was 1.64 and 0.99 W.
+The corresponding RAPL package readings were 0.265 and 0.203 W. Most of
+the 0.65 W difference was outside the measured CPU package.
+
+* Before kernel 232
+On Nov 27 at 09:05, the PC10 reading was 98% and the battery draw was
+0.83 W over 5 h 33 min. On Nov 28 at 17:35, PC10 was 84% and draw was
+1.48 W over 6 h 54 min. Both readings predate the Nov 30 build of #232.
+The two rates therefore do not require the December package updates or
+the call-key change in #232.
+The same split was visible on Oct 18 under #183: 62% S0ix at 1.20 W and
+97% S0ix at 0.70 W. On Dec 1 and 2, #232 still managed 96% and less
+than 0.8 W on holds of ten and thirteen hours. Some December holds cost
+more even at comparable residency. No controlled comparison of old and
+new kernels was made at the same charge, temperature and device state.
+
+* Timed suspends on battery
+I used the installed =s0ix suspend= with a 150 s kernel wake timer.
+Only =freeze_keep_net= varied between runs. The filesystem barrier was
+required throughout. The SLP_S0 percentages below use the 150 s hold,
+not the extra two or three seconds in the battery measurements.
+
+| Wi-Fi during hold | PC10 | Seconds in SLP_S0 | SLP_S0 | Battery Wh used |
+|-------------------+------+-------------------+--------+-----------------|
+| retained          |  98% |             143.4 |    96% |            0.04 |
+| suspended         |  87% |             105.8 |    71% |            0.10 |
+| retained again    |  88% |             107.4 |    72% |            0.10 |
+
+Suspending Wi-Fi did not recover the missing residency. Restoring the
+setting did not immediately reproduce the first result either. The gauge
+reported increments of 0.01 Wh. At 150 s that is 0.24 W per increment;
+use the longer lid holds for battery power. I restored =freeze_keep_net=1=
+and =freeze_timeout=0= and verified that Wi-Fi had reconnected.
+
+With Wi-Fi retained, two further 60 s holds reached S0ix for 56.8 and
+43.4 s. The second had fewer interrupts at both the CPU0 timer (516 vs
+650) and iwx0 (162 vs 220). These counts from =vmstat -i= include entry
+and resume. They cannot identify a device drawing power inside the hold.
+The next useful measurement is to compare the platform power-management
+counters for the individual low-power states or blockers *inside* good
+and bad holds, alongside the in-hold interrupt deltas. There is no basis
+yet for a kernel rollback or a change to the Wi-Fi boot policy.
