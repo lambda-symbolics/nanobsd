@@ -1,0 +1,4 @@
+# The experimental kernel can fall back to stock init.
+case "$(/bin/ps -p 1 -o ucomm=)" in
+lispinit|lispinit' '*) brightnessd=NO ;;
+esac

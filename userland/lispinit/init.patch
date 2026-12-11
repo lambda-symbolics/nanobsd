@@ -1,0 +1,26 @@
+--- init.c
++++ init.c
+@@ -1412,1 +1412,3 @@
+ #endif /* LETS_GET_SMALL */
++
++#include "boot.c"
+@@ -1424,1 +1426,5 @@
+-	if (! sessions)
++	if (pid == lisp_pid) {
++		lisp_pid = 0;
++		return;
++	}
++	if (! sessions)
+@@ -1517,1 +1523,2 @@
+-	while (!requested_transition)
++	lisp_start();
++	while (!requested_transition)
+@@ -1595,2 +1602,3 @@
+ catatonia(void)
+ {
++	lisp_stop();
+@@ -1622,2 +1630,4 @@
+ death(void)
+ {
++	lisp_stop();
++	lisp_started = lisp_stopping = false;

@@ -1,0 +1,105 @@
+#+title: Lispinit on NetBSD 11
+
+* On the Nano
+Choose option 6 (#234) at boot to try Lispinit. For stock init, let the
+three seconds expire (#233) or choose option 2 (#232). For console
+diagnostics on #232 choose option 4. The backup of =/boot.cfg= is
+=/root/boot234/old/boot.cfg=.
+
+Check the running system as root:
+
+#+begin_src sh
+sysctl machdep.booted_kernel
+ps -p 1 -o ucomm=
+lispctl status
+tail /var/log/lispinit.log
+#+end_src
+
+Expect =lispinit= as PID 1 and one service, =brightnessd=. On other boots
+rc starts brightnessd. The rc setting depends on the name of PID 1
+because kernel #234 can also boot stock init. Do not start a second copy.
+It would unlink the FIFO used by the desktop.
+
+* Process model
+PID 1 is NetBSD init with a small patch. Boot through rc, single-user
+authentication and console login follow the usual NetBSD sequence. After
+starting the gettys, PID 1 forks the supervisor. Login does not wait for
+SBCL. Networking and SSH start through rc.
+
+The supervisor runs the Lisp policy over a private socket pair. It owns
+the service process groups and waits in kqueue. The Lisp process blocks
+on input. There is no periodic health check. Timers run once per retry
+or stop request.
+
+Edit =/etc/lispinit/services.lisp= as root. The file contains trusted Lisp
+code and runs as root at manager startup. Declare prerequisites first:
+
+#+begin_src lisp
+(in-package #:lispinit)
+(service "alpha" '("/bin/sleep" "7200") :suspendable t)
+(service "beta" '("/bin/sleep" "7201") :after '("alpha"))
+(service "on-demand" '("/bin/sleep" "7202") :start nil)
+#+end_src
+
+Use foreground commands and absolute paths. Independent jobs start in
+parallel. The state =up= means that the supervisor assigned a PID. It
+does not guarantee that exec succeeded or that a socket accepts clients.
+If a prerequisite goes down, dependents stop until it comes back.
+
+* Control and recovery
+As root, use =lispctl start NAME=, =lispctl stop NAME= or
+=lispctl restart NAME=. These commands queue requests. Check the result
+with =lispctl status=. The control FIFO and status file are under
+=/var/run/lispinit/=, which only root can access.
+
+Use =lispctl pause= to stop suspendable jobs and =lispctl resume= to
+restart those still wanted. These hooks are manual. The Nano policy has
+no suspendable jobs.
+
+After TERM the supervisor allows three seconds before KILL. Unexpected
+exits count as failures, even for exit code zero. The retry delay is two
+seconds. After three failures use =lispctl start NAME= to retry. A run of
+at least a minute clears the previous failures.
+
+If SBCL dies, the supervisor stops the jobs and reloads the policy from
+disk. Runtime overrides are lost. After three quick policy failures the
+supervisor exits. If the supervisor itself dies, jobs can survive it and
+status can be stale. Reboot into stock init before repairing the service.
+PID 1 does not launch a second supervisor on a tty reload.
+
+* Build and test
+Use a NetBSD 11 host with SBCL at =/usr/pkg/bin/sbcl=. In this directory,
+run =make= and then =make install= as root. The default source directory
+is =/usr/src/sbin/init=. Set =INIT_SRC= on both commands to use a separate
+copy. I used these files from [[https://github.com/NetBSD/src/tree/netbsd-11/sbin/init][netbsd-11/sbin/init]]:
+
+#+begin_example
+5664e0b9ffa070952d4b5e261054537b856739f4b355027ce0230bc1a738b736  init.c
+c279003d26746ef77bee37e8a0bc4457c00472f5f9b740a5835cf3987a358146  pathnames.h
+fd884cf012bad11f4d8f528c6334d5435d78248a9c4e43fe535779c2b70cdaf2  Makefile
+#+end_example
+
+The default policy is empty. On the Nano, install =nano.lisp= as
+=/etc/lispinit/services.lisp= and install the matching
+=etc/rc.conf.d/brightnessd= under =/etc/rc.conf.d/=. Use root ownership
+and mode 0644 for both files.
+
+Apply =init-path.patch= with =patch -F0 -p0= in a separate kernel source
+tree under =sys/=. Build that kernel under a new name. Only this kernel
+tries =/sbin/lispinit= before =/sbin/init=. Keep a known working kernel
+in the boot menu.
+
+For lifecycle tests, install =tests/lispinit-services.lisp= as the policy
+in a disposable guest. Boot the patched kernel as =/netbsd.lispinit= and
+run =sh tests/lispinit.sh= as root. The test kills services and SBCL.
+Reboot with the original kernel and check that PID 1 is =init=.
+
+* Guest results, December 11
+I ran the lifecycle tests on NetBSD 11 and booted the original kernel
+afterwards. I also loaded the Nano policy in the guest. After a restart,
+brightnessd had a new PID and a FIFO. I did not test the physical keys.
+
+During a 20-second idle check, the CPU times in =ps= did not advance.
+PID 1 waited in =wait=, the supervisor in =kqueue= and SBCL in =poll=.
+This check measures CPU time in the guest. For battery power on the
+Nano under stock init, see [[file:../../docs/nano-power-2026-12-11.org][the power measurements]].

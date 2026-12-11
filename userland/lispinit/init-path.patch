@@ -1,0 +1,5 @@
+--- kern/init_main.c
++++ kern/init_main.c
+@@ -968,1 +968,2 @@
+ static const char * const initpaths[] = {
++	"/sbin/lispinit",

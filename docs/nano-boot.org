@@ -6,6 +6,9 @@ kernel, #232. Choose 4 for the same kernel with console diagnostics and
 no splash. The default is #233. The backups of =/boot.cfg= and
 =/etc/rc.conf= are in =/root/boot233/old/= on the Nano.
 
+Choose 6 to try [[file:../userland/lispinit/README.org][Lispinit]] on #234. Both #233 and #232 use stock init.
+For the menu before this addition, see =/root/boot234/old/boot.cfg=.
+
 * When the logo appears
 The kernel used to draw the lambda at =intelfb0= attachment, after the
 root disk and USB devices had been found. By the time =init= could run,

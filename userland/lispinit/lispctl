@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+case ${1:-status} in
+status) exec /bin/cat /var/run/lispinit/status ;;
+pause|resume) [ "$#" -eq 1 ] || exit 2 ;;
+start|stop|restart)
+	[ "$#" -eq 2 ] || exit 2
+	case "$2" in ''|*[!A-Za-z0-9_-]*) exit 2 ;; esac
+	/usr/bin/awk -v name="$2" 'NR > 2 && $1 == name { ok=1 } END { exit !ok }' \
+	    /var/run/lispinit/status || { echo 'Unknown or unavailable service' >&2; exit 1; } ;;
+*) echo 'usage: lispctl status | pause | resume | start|stop|restart SERVICE' >&2; exit 2 ;;
+esac
+exec /usr/libexec/lispinit-supervisor -c "$*"

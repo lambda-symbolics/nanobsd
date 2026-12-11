@@ -1,0 +1,6 @@
+(in-package #:lispinit)
+(service "alpha" '("/bin/sleep" "7200") :suspendable t)
+(service "beta" '("/bin/sleep" "7201") :after '("alpha"))
+(service "on-demand" '("/bin/sleep" "7202") :start nil)
+(service "bad" '("/usr/bin/false") :start nil)
+(service "stubborn" '("/bin/sh" "-c" "trap '' TERM; exec sleep 7203") :start nil)
