@@ -163,9 +163,8 @@ The override delayed all callouts, so the 0.58 W is not a measurement of
 the vnode fix. Differences at comparable residency on other nights also
 need a separate explanation.
 
-The third run ended after 16 s without a charge pair. The fourth had a
-freeze entry but no recorded resume before a reboot at 21:06. I found no
-new dump in =/var/crash= and could not establish the reason for the
-reboot. I stopped hardware testing. After boot, SSH worked on #232,
+The third run ended after 16 s without a charge pair. The user manually
+rebooted the Nano at 21:06 during the fourth run. There was no final
+charge reading for that run. After boot, SSH worked on #232,
 =freeze_timeout= and =forceskip= were zero, =freeze_fsbarrier= was 2 and
 there was no =s0ix.lock=.
