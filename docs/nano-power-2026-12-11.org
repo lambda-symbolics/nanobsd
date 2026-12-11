@@ -1,0 +1,33 @@
+#+title: Sustained battery power on the X1 Nano, December 11, 2026
+
+I lowered the battery limit for sustained package power (PL1) from 7 W
+to 5 W in =etc/rc.conf=. The burst limit (PL2) is 15 W. On AC, lpschedd
+uses the firmware limits. To revert, use =-P 7000 -Q 15000= and run
+=/etc/rc.d/lpschedd restart= as root.
+
+| Load       | PL1 | Battery | Package |
+|------------+-----+---------+---------|
+| Idle       | 7 W | 1.150 W | 0.186 W |
+| Eight CPUs | 7 W | 9.406 W | 6.731 W |
+| Eight CPUs | 5 W | 6.718 W | 4.970 W |
+| Idle       | 5 W | 1.172 W | 0.185 W |
+
+I ran these tests in order on battery with kernel #233 and stock init.
+The desktop had received no input for over 14 minutes. I used
+=/usr/local/bin/powermeas= for one 30-second window per row. Battery
+power is the mean of six ACPI discharge readings five seconds apart.
+Package power comes from the RAPL counter over the same interval.
+
+For each loaded run I started eight copies of this command:
+
+#+begin_src sh
+timeout 71 nice -n 15 sha256 -q </dev/zero >/dev/null
+#+end_src
+
+I waited 36 seconds before sampling. The PL1 window was 28 seconds.
+Hardware EPP was 224 under load and 240 at idle. I waited 20 seconds
+after the second run before the last idle sample.
+
+The difference under sustained CPU load was 2.69 W at the battery.
+Long jobs may take longer. These samples give no evidence of an idle
+saving. I did not measure interactive use or suspend in this comparison.
