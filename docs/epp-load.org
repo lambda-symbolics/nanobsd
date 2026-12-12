@@ -1,49 +1,70 @@
 #+TITLE: EPP under load on battery
 #+DATE: 2026-10-06
 
-lpschedd used to answer heavy load on battery (1-minute load above 1.5)
-with its perf profile, EPP 32: finish fast, go back to idle sooner.  On the
-X1 Nano that is the most expensive choice and buys no speed over EPP 128.
+On the X1 Nano, six builds took 25.1 s at EPP 128 and 27.9 s at EPP 192.
+Mean CPU package power during the builds fell from 24.9 W to 19.5 W.
+At EPP 224 the package drew 11.6 W and the builds took 36.7 s.
 
-Measured on battery, panel off, kernel 133, lpschedd stopped, package energy
-from RAPL (=machdep.cidle.rapl=), runs interleaved in rotating order.
-=userland/epp-ab/=: =epp-ab.sh= (build + bursts, 3 repetitions),
-=epp-build.sh= (a clean =gmake -j8= of wpa_supplicant, six times per run,
-2 repetitions).  Raw lines in =/var/tmp/epp-ab.txt= on the laptop.
+We ran the tests on battery on kernel #133. We turned off the panel and
+stopped =lpschedd=. We varied the order of the EPP settings between runs.
+We read package energy from =machdep.cidle.rapl= and logged the results
+in =/var/tmp/epp-ab.txt= on the Nano.
 
-| EPP | build x6 | package | whole machine* | 60 bursts / 120 s | burst mean / p95 |
-|-----+----------+---------+----------------+-------------------+------------------|
-|  32 | (= 128)  |         |                | 56.2 J            | 54 / 54 ms       |
-| 128 | 25.1 s   | 624 J   | ~669 J         | 56.0 J            | 56 / 57 ms       |
-| 160 | 26.0 s   | 605 J   | ~652 J         |                   |                  |
-| 192 | 27.9 s   | 545 J   | ~594 J         | 50.3 J            | 86 / 117 ms      |
-| 224 | 36.7 s   | 426 J   | ~488 J         |                   |                  |
-| 240 | 43.5 s   | 406 J   | ~478 J         | 52.8 J            | 150 / 151 ms     |
+* Six builds
 
-\* package energy, plus the rest of the platform at ~1.65 W (1.88 W battery
-discharge at idle minus 0.22 W package) while the build runs, plus idle
-package power until the slowest run ends: the same 44 s window for all.
+We ran =userland/epp-ab/epp-build.sh= twice per EPP setting. Each time
+we built wpa_supplicant six times with =gmake -j8=. We excluded the time
+and energy spent on =gmake clean= and =sync=.
 
-The short single build of the first run agreed: EPP 32 and 128 both 4 s and
-~109 J, 192 4 s and 90 J, 240 7 s and 67 J.  Bursts are 25 M xorshift steps
-(~54 ms flat out) every 2 s; their energy over the window is dominated by
-idle, so they mostly show the latency cost of a high EPP.
+| EPP | Build time | Package energy | Mean package power | Laptop, 44 s | Original estimate |
+|-----+------------+----------------+--------------------+--------------+-------------------|
+| 128 |     25.1 s |          624 J |             24.9 W |        701 J |             669 J |
+| 160 |     26.0 s |          605 J |             23.3 W |        682 J |             652 J |
+| 192 |     27.9 s |          545 J |             19.5 W |        621 J |             594 J |
+| 224 |     36.7 s |          426 J |             11.6 W |        500 J |             488 J |
+| 240 |     43.5 s |          406 J |              9.3 W |        479 J |             478 J |
 
-Race-to-idle does not hold here: the extra frequency costs more energy than
-the shorter run saves, even counting the platform.
+Both laptop columns are estimates. At idle we measured 1.88 W at the
+battery and 0.22 W for the package. We assumed about 1.65 W for the rest
+of the laptop. The original estimates included that power during the
+builds but omitted it during the idle time after the builds.
 
-* What changed
-lpschedd (=userland/lpschedd.c=) has two new profiles for heavy load on
-battery:
-- =load=, EPP 192, while there was input in the last 10 s: 12 % slower, 11 %
-  less energy;
-- =batch=, EPP 224, with no recent input (a build left running): 47 %
-  slower, 27 % less energy.
-Both turn packing and coalescing off.  AC still gets perf (EPP 32), the
-interactive profile without load stays at 128.  Old binary:
-=/usr/local/sbin/lpschedd.pre-load=.
+For the corrected estimates we used the full 44 s for the rest of the
+laptop. We assumed that the package returned to idle immediately:
 
-* Also seen
-The 60 s idle sample before every run stayed at 93-95 % PC10 and
-0.21-0.32 W: a heavy load does not leave the package in the sticky PC3
-state (see =power-levers.org=, 8).
+: laptop J = package J + 1.65 W * 44 s + 0.22 W * (44 s - build time)
+
+Compared to EPP 128, the builds took 11% longer at EPP 192 and 46% longer
+at EPP 224. Estimated laptop energy fell by 11% and 29% respectively.
+
+* Single builds and short bursts
+
+We ran three rounds of =userland/epp-ab/epp-ab.sh=. Each burst consisted
+of 25 million xorshift steps. We started a burst every two seconds for
+120 s. Package energy for the bursts includes the idle time between them.
+
+| EPP | Single build | Package, build | Package, 60 bursts | Mean burst time | 95th percentile |
+|-----+--------------+----------------+--------------------+-----------------+-----------------|
+|  32 |          4 s |         ~109 J |             56.2 J |           54 ms |           54 ms |
+| 128 |          4 s |         ~109 J |             56.0 J |           56 ms |           57 ms |
+| 192 |          4 s |           90 J |             50.3 J |           86 ms |          117 ms |
+| 240 |          7 s |           67 J |             52.8 J |          150 ms |          151 ms |
+
+The single build times had one-second resolution. We only tested EPP 32
+in this series. The original six-build table listed it as equal to 128.
+
+During the 60 s idle intervals before the runs, the package spent 93-95%
+of the time in PC10 and drew 0.21-0.32 W. We did not reproduce the long
+periods in PC3 described in section 8 of [[file:power-levers.org][Power levers]].
+
+* Profile changes in October
+
+We used to switch to =perf= (EPP 32) on battery if the one-minute load
+average exceeded 1.5. We added two profiles for sustained work:
+
+- =load= (EPP 192) for work shortly after input.
+- =batch= (EPP 224) for unattended work.
+
+We disabled packing and coalescing in both profiles. We saved the old
+binary as =/usr/local/sbin/lpschedd.pre-load=. See [[file:lpsched-design.org][Power profiles]] for
+the current thresholds and the boost immediately after input.

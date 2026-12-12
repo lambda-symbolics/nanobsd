@@ -16,6 +16,34 @@ These are the default settings in =userland/lpschedd.c=:
 | batch     | 224 |    0 |     0 ms |
 | powersave | 240 |    2 |    50 ms |
 
+Use the first matching rule:
+
+1. Use =perf= on AC or if the adapter state is unknown.
+2. Use =balanced= for the first second after input.
+3. Use =load= if the last input was less than 10 s ago and either the
+   whole machine or one CPU is busy.
+4. Use =batch= if the whole machine is busy.
+5. Otherwise use =powersave=.
+
+We count the machine as busy once utilization exceeds 25% and until it
+falls below 15%. For the busiest CPU the thresholds are 85% and 60%.
+A thread at 100% on one CPU accounts for 12.5% of the eight logical
+CPUs on the Nano.
+
+We read elapsed time and per-CPU idle time from =machdep.lpsched.cpu_idle=.
+If the read fails, we use the tick counts in =kern.cp_time=. We take a
+new baseline after a change of source. With tickless idle, the kernel
+accounts for skipped ticks at wakeup. That can skew the load in short
+intervals.
+
+Changes toward higher performance take effect immediately. In the other
+direction, the minimum delay is 500 ms. Without input notifications we
+poll every 500 ms in =powersave= and every 250 ms in other profiles.
+With notifications from Mahogany, the interval can reach 5 s.
+
+See [[file:epp-load.org][EPP under load]] for the build times and [[file:nano-power-2026-12-11.org][Battery power limits]] for
+the PL1 and PL2 settings.
+
 The coalescing interval only applies to callouts marked =CALLOUT_SLACK=.
 None of the callouts in this tree have that flag.
 
@@ -30,78 +58,86 @@ We expected to save a few tenths of a watt by grouping work on fewer cores
 and combining timer wakeups. We could not measure a saving from either
 change. We measured about 1 W less power at EPP 255 than at EPP 128.
 
-** Mechanism A: idle-aware packing (=kern/kern_runq.c=)
-- cidle exports a per-CPU idle depth (=lpsched_idle_depth[]=: active /
-  shallow MWAIT / tickless-deep MWAIT).
-- =sched_takecpu()=: when =pack>0= and the LWP is *not exempt*,
-  =lpsched_pack_pick()= chooses the cheapest CPU to wake: an idle SMT sibling
-  of a busy core (core already awake, cost 0) > shallow-idle > deep-idle.
-  =pack=2= will rather queue behind a running LWP on an awake CPU with an
-  empty run queue than wake a sleeping core.  NULL -> stock placement.
-- Exempt (always stock, latency-first): non-SCHED_OTHER classes, the focused
-  process (=fgpid=), interactive LWPs (=l_estcpu >> 11 < estcpu_thresh=,
-  default 2 — new threads inherit the parent's estcpu, so children of
-  CPU-bound parents are packed, children of interactive ones are not).
-- =sched_idle()= / =sched_catchlwp()=: =lpsched_min_catch()= raises the steal
-  threshold by =pack= for a CPU whose whole physical core is asleep, so a
-  gated core is not woken to steal one stray LWP.
-- Never oversubscribes: only returns idle CPUs (or, pack=2, an empty-queue
-  running CPU); with nothing idle it falls through to stock.
+** CPU selection
 
-** Mechanism B — callout coalescing (=kern/kern_timeout.c=)
-- =lpsched_coalesce()= in =callout_schedule_locked()= rounds a non-precise
-  callout's absolute expiry *up* to the =coalesce_ms= grid (hz=100, so 50 ms
-  = 5 ticks).  Timers fire in clusters; idle gaps lengthen; cidle's
-  =callout_next_ticks()= sees the rounded time and skips further.
-- Only delays, never fires early; unsigned modulus so a wrapped tick counter
-  still rounds upward; =to_ticks==0= (immediate) untouched.
-- New =CALLOUT_PRECISE= (0x0200, =sys/callout.h=) exempts time-critical
-  callouts.  Nothing is marked yet; mark on evidence.
+We tracked CPU idle depth in =lpsched_idle_depth[]= and proposed this
+order for =lpsched_pack_pick()= in =kern/kern_runq.c=:
 
-** Mechanism C — signals
-- =lpsched_last_input= set from =wskbd_input()= / =wsmouse_input()=; exported
-  as =machdep.lpsched.idle_ms= (RO).
-- =machdep.lpsched.fgpid= (RW): focused PID from the WM.
+1. Prefer an idle SMT sibling on an active core.
+2. Try a CPU in shallow MWAIT.
+3. Try a CPU in deep tickless MWAIT.
 
-** Governor daemon — =lpschedd(8)= (=userland/lpschedd.c=, /usr/local/sbin)
-- Policy lives in userland: trivial to retune without a reboot, easy to read
-  battery/AC, and it matches the existing mechanism-in-kernel/policy-outside
-  split (hwp/cidle).  An in-kernel kthread governor was rejected.
-- Inputs: AC from =/var/run/lpsched.ac= (written by powerd's =acadapter=
-  hook, seeded from =envstat -d acpiacad0= at start), 1-min load,
-  =idle_ms=, and =fgpid <pid>= datagrams on =/var/run/lpsched.sock=.
-- Outputs: =machdep.hwp.epp=, =machdep.lpsched.{enabled,pack,coalesce_ms,fgpid}=.
-- Profiles:
-  | profile   | EPP | pack | coalesce | when                                  |
-  |-----------+-----+------+----------+---------------------------------------|
-  | perf      |  32 |    0 |     0 ms | AC present (always); battery+load>1.5 |
-  | balanced  | 128 |    1 |    20 ms | battery + input within 10 s           |
-  | powersave | 240 |    2 |    50 ms | battery + idle                        |
-- Upshifts immediate; downshifts need 3 consecutive polls; load latch
-  releases below 1.0.  Poll 250 ms active / 500 ms in powersave via
-  =poll()= on the socket (the daemon's own timer is itself coalesced).
-- On exit: enabled=0, pack=0, coalesce=0, fgpid=0, EPP restored.
-- =rc.d/lpschedd= (=lpschedd=YES=), REQUIRE powerd.  The =acadapter= powerd
-  script no longer sets EPP (it would fight the daemon); it records AC state.
+At level 2 we also allowed a thread to queue behind a running thread
+if the run queue was empty. If no CPU qualified, we used the standard
+scheduler. In =lpsched_min_catch()= we raised the threshold for stealing
+work by =pack= if the entire core was asleep.
 
-** stumpwm hook — =dotfiles/.stumpwm.d/lpsched.lisp=
-=*focus-window-hook*= sends =fgpid <_NET_WM_PID>= (0 on no focus) as one
-datagram to the daemon socket.  Non-blocking, every error swallowed, keeps
-stumpwm unprivileged (socket is 0666).  Loaded from =.stumpwmrc=.
+We exempted three groups from packing:
 
-* Measurement / success criteria
-Same rig as the S0ix work: =envstat -d acpibat0= discharge (55 s settle) on
-battery at screen-off and screen-on-idle; =machdep.cidle.tlstats= deep-skip
-rate; =vmstat -i= deltas; interactivity by feel.  Each mechanism is A/B'd in
-isolation via its own sysctl with the daemon stopped, then the daemon on.
-Win = higher deep-skip rate + EPP watt saving on battery-idle, no perceptible
-input lag, no audio glitches.
+- Threads outside =SCHED_OTHER=.
+- Threads in the foreground process (=fgpid=).
+- Interactive threads for which =(l_estcpu >> 11) < estcpu_thresh=.
+  The default threshold was 2. New threads inherited the estimate from
+  their parents.
+
+** Timer coalescing
+
+The first version of =lpsched_coalesce()= in =kern/kern_timeout.c=
+rounded deadlines up to a multiple of =coalesce_ms=. At 100 Hz, 50 ms
+corresponded to five ticks. We used unsigned arithmetic across tick
+counter wrap. We excluded immediate callouts and those marked
+=CALLOUT_PRECISE= (0x0200). We later reversed this rule and required
+explicit permission to delay callouts.
+
+** Input and power
+
+We recorded the last input time in =wskbd_input()= and =wsmouse_input()=.
+We exposed the elapsed time as =machdep.lpsched.idle_ms=.
+
+We chose a daemon instead of a kernel thread so we could change the
+policy without rebooting. We started =lpschedd= after =powerd=. We used
+=/var/run/lpsched.ac= for adapter changes and =envstat -d acpiacad0=
+for the initial state.
+
+In StumpWM we installed a focus hook from =dotfiles/.stumpwm.d/lpsched.lisp=.
+On a focus change we sent =fgpid <_NET_WM_PID>= to =/var/run/lpsched.sock=
+or =fgpid 0= if no window had focus. We used nonblocking datagrams and
+ignored send errors. The socket mode was 0666.
+
+** Original profiles
+
+| Profile   | EPP | Pack | Coalesce | Condition                                  |
+|-----------+-----+------+----------+--------------------------------------------|
+| perf      |  32 |    0 |     0 ms | AC or a one-minute load average above 1.5  |
+| balanced  | 128 |    1 |    20 ms | Battery and input within the last 10 s     |
+| powersave | 240 |    2 |    50 ms | Battery and no recent input                |
+
+We switched to a faster profile immediately. For a slower profile we
+waited for three consecutive polls. We left the high-load state below
+1.0. On exit we disabled lpsched and restored the original EPP.
+
+** Test plan
+
+We planned to test each setting separately with the daemon stopped,
+then repeat the test with the daemon running. We wanted to reduce idle
+power and increase the rate of deep idle entries without audible glitches
+or noticeable input lag. We used these measurements:
+
+- Battery discharge from =envstat -d acpibat0=.
+- Deep idle entries and early wakes from =machdep.cidle.tlstats=.
+- Interrupt counts from =vmstat -i=.
 
 * Results (2026-09-19, kernel #93, battery, X idle, =lpsched-ab=)
 
-All mechanism runs at a fixed EPP 240 so only pack/coalesce vary.
+We set EPP to 240 for the comparisons of packing and coalescing.
 
-** Run 1 (screen on, 50 s settle / 20 s sample) — configs 4-6 CONTAMINATED
+** Run 1: screen on
+
+We waited 50 s before each 20 s sample. Only the first three rows are
+comparable. We restarted =lpschedd= during the test. From the fourth row
+on, the settings changed during measurement. DPMS blanked the panel
+during the 2.59 W sample. Two test windows woke the panel again.
+
 | config         |    W | deep/s | early/s | ints/s |
 |----------------+------+--------+---------+--------|
 | stock          | 3.93 |    9.3 |     297 |     57 |
@@ -110,12 +146,11 @@ All mechanism runs at a fixed EPP 240 so only pack/coalesce vary.
 | coalesce=50    | 2.59 |    8.9 |     294 |     67 |
 | pack2+coal50   | 3.72 |    9.9 |     309 |     61 |
 | powersave(240) | 3.69 |    9.7 |     316 |     60 |
-An =lpschedd= restart and two test windows were (wrongly) run on the box while
-this was in progress: from config 4 on the daemon rewrote the knobs under the
-script, and the 2.59 W is DPMS blanking the panel mid-sample, undone by the
-test windows.  Only the first three rows are clean.
 
-** Run 2 (=lpsched-ab coalesce=, clean, panel off, 60 s settle / 30 s sample)
+** Run 2: screen off
+
+We ran =lpsched-ab coalesce= and waited 60 s before each 30 s sample.
+
 | config         |    W | deep/s | early/s | ints/s |
 |----------------+------+--------+---------+--------|
 | stock          | 2.46 |    7.4 |     337 |     66 |
@@ -124,24 +159,24 @@ test windows.  Only the first three rows are clean.
 | coalesce=50(2) | 2.43 |    9.8 |     315 |     57 |
 | pack=2         | 2.52 |    9.2 |     299 |     51 |
 
-** Verdict
-- Neither packing nor coalescing changes idle battery draw measurably: every
-  config sits within the ~±0.05 W noise of the EC discharge average.  The
-  run-1 "pack saves ~0.15 W" is not supported by run 2 and is withdrawn.
-- Coalescing raises cidle deep skips a little (7-9 -> 9-10 /s) with no power
-  effect.  The ~300/s early-wake floor is unchanged by both: with only ~55
-  device interrupts/s, those wakes are cross-CPU IPIs/reschedules from
-  X/stumpwm/statusbard — software, not callouts — which neither lever touches.
-- The mechanisms are correct and safe (no regression, no interactive lag
-  noticed, WM hook and stale-PID handling verified), but on this box the only
-  watt-class lever is EPP (128->255 = ~1.1 W measured earlier), which
-  =lpschedd= now drives automatically from AC/battery, load and input idle.
-- Untested, and the fair test for packing: a light *background* load (idle
-  is the worst case — there is nothing to pack).  Also unmeasured: the
-  latency cost of pack=2 under load.
-- Operational: never touch the daemon or open windows while =lpsched-ab= runs;
-  the EC discharge figure needs >=50 s settle; the panel blanks after 5 min
-  idle (=xset dpms 300=) and shifts the baseline by ~1.4 W.
+** Interpretation
+
+The apparent saving of about 0.15 W at packing level 2 in the first run
+did not recur in the second. With the panel off we measured 2.42-2.52 W.
+The noise in the discharge readings was about 0.05 W in either direction.
+In an earlier comparison of EPP 128 and 255 we measured a difference of
+about 1.1 W.
+
+We saw about 300 early wakes per second even with coalescing. We
+suspected rescheduling interrupts between CPUs. The device interrupt
+counts alone did not identify the cause. We verified focus changes and
+cleanup of stale PIDs. We noticed no input lag at idle. We tested packing
+under load separately on kernel #94.
+
+For repeat runs, leave the daemon stopped and avoid opening windows.
+Allow at least 50 s for the discharge readings to settle. With
+=xset dpms 300= the panel went blank after five minutes of inactivity.
+That changed the baseline by about 1.4 W.
 
 * Results (2026-09-20, kernel #94, repaired, =lpsched-ab load=)
 
