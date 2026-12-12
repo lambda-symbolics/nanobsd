@@ -1,37 +1,110 @@
 #!/bin/sh
-# pmeas.sh LABEL SECONDS: package power (RAPL), CPU seconds per process
-# class, interrupt rates and temperatures over SECONDS; appends to
-# /var/tmp/pmeas.txt.
-export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/pkg/bin
-label=$1; secs=${2:-60}
-rapl() { sysctl -n machdep.cidle.rapl | sed 's/.*raw=\([0-9]*\).*/\1/'; }
-cpu() {
-	ps -axww -o pid,time,args | awk 'NR == 1 { next }
-	
-	function sec(t,  n,a,s,i) { n = split(t, a, /[:-]/); s = 0
-		for (i = 1; i <= n; i++) s = s * 60 + a[i]; return s }
-	{ t = sec($2); a = $0
-	  if (a ~ /firefox.*-contentproc.*-isForBrowser/ || a ~ /firefox: .*tab/) c = "ff-content"
-	  else if (a ~ /firefox.*-contentproc/) c = "ff-other"
-	  else if (a ~ /firefox/) c = "ff-main"
-	  else if (a ~ /mahogany/) c = "mahogany"
-	  else if (a ~ /X11R7\/bin\/X/) c = "X"
-	  else if (a ~ /stumpwm/) c = "stumpwm"
-	  else c = "other"
-	  s[c] += t }
-	END { for (c in s) printf "%s %.2f\n", c, s[c] }'
+# Usage: pmeas LABEL [seconds]
+# Set PMEAS_LOG to save the readings outside /var/tmp/pmeas.txt.
+set -eu
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/pkg/bin LC_ALL=C
+label=${1:?usage: pmeas LABEL [seconds]}
+seconds=${2:-60}
+case $seconds in
+0*|*[!0-9]*) echo 'Expected a positive number of seconds.' >&2; exit 2 ;;
+esac
+
+snapshot() {
+	echo '@processes'
+	ps -axww -o pid,time,args
+	echo '@interrupts'
+	vmstat -ev
+	sysctl -n machdep.cidle.rapl
+	date +%s
 }
-ints() { vmstat -i | awk 'NR > 1 && $NF ~ /^[0-9]+$/ { n = $(NF-1); $(NF-1) = ""; $NF = ""; print $0 "|" n }'; }
-temps() { envstat -d coretemp0 -d coretemp1 -d coretemp2 -d coretemp3 2>/dev/null | awk '/temperature/ { v = $3 + 0; if (v > m) m = v } END { print m }'; }
-r0=$(rapl); cpu > /tmp/pm.c0; ints > /tmp/pm.i0; t0=$(date +%s)
-tmax=0; tsum=0; tn=0
-while [ $(( $(date +%s) - t0 )) -lt $secs ]; do
-	sleep 5; t=$(temps); tn=$((tn + 1)); tsum=$((tsum + t)); [ $t -gt $tmax ] && tmax=$t
-done
-r1=$(rapl); cpu > /tmp/pm.c1; ints > /tmp/pm.i1; t1=$(date +%s)
-el=$((t1 - t0))
-w=$(echo "$r0 $r1 $el" | awk '{ d = $2 - $1; if (d < 0) d += 4294967296; printf "%.2f", d * 61 / 1e6 / $3 }')
-cpus=$(awk -v el=$el 'NR == FNR { a[$1] = $2; next } { d = $2 - a[$1]; if (d > 0.05) printf "%s=%.0f%% ", $1, 100 * d / el }' /tmp/pm.c0 /tmp/pm.c1)
-intr=$(awk -F'|' -v el=$el 'NR == FNR { a[$1] = $2; next } { d = $2 - a[$1]; if (d / el >= 20) printf "%s:%.0f/s ", $1, d / el }' /tmp/pm.i0 /tmp/pm.i1 | tr -s ' ')
-line="$(date +%T) [$label] ${el}s pkg=${w}W temp avg=$((tsum / tn)) max=$tmax cpu: $cpus| ints: $intr"
-echo "$line" | tee -a /var/tmp/pmeas.txt
+
+# On the Nano, repeated -d options select just the last core.
+sensors='coretemp0:cpu0 temperature,coretemp1:cpu1 temperature,coretemp2:cpu2 temperature,coretemp3:cpu3 temperature'
+report=$({
+	snapshot
+	while [ "$seconds" -gt 0 ]; do
+		step=5
+		[ "$seconds" -ge 5 ] || step=$seconds
+		sleep "$step"
+		echo '@temperature'
+		envstat -s "$sensors" || :
+		seconds=$((seconds - step))
+	done
+	snapshot
+} | awk '
+function cpu_seconds(t,    days, n, fields) {
+	if (t ~ /-/) {
+		days = t + 0
+		sub(/^[0-9]+-/, "", t)
+	}
+	n = split(t, fields, ":")
+	return days * 86400 + (n == 3 ? fields[1] * 3600 : 0) + fields[n-1] * 60 + fields[n]
+}
+function group() {
+	if (/firefox.*-contentproc.*-isForBrowser/ || /firefox: .*tab/) return "ff-content"
+	if (/firefox.*-contentproc/) return "ff-other"
+	if (/firefox/) return "ff-main"
+	if (/mahogany/) return "mahogany"
+	if (/X11R7\/bin\/X/) return "X"
+	if (/stumpwm/) return "stumpwm"
+	return "other"
+}
+/^@/ {
+	if (seen) {
+		if (!samples || peak > maximum) maximum = peak
+		total += peak
+		samples++
+		seen = 0
+	}
+	section = $1
+	next
+}
+section == "@processes" && $1 ~ /^[0-9]+$/ {
+	# Subtract by PID before grouping. An exit must not cancel work by a peer.
+	t = cpu_seconds($2)
+	if (!n) start[$1] = t
+	else if (t >= start[$1]) cpu[group()] += t - start[$1]
+	next
+}
+section == "@interrupts" && ($NF == "intr" || /^cpu[0-9]+ timer /) {
+	# Secondary CPU timers appear as misc events in vmstat -ev.
+	count = $(NF-2)
+	if ($2 == "timer" && $1 ~ /^cpu[0-9]+$/) name = "timer"
+	else {
+		name = $1
+		for (i = 2; i <= NF - 3; i++) name = name " " $i
+	}
+	irq[name] += n ? count : -count
+	next
+}
+/^raw=[0-9]+ esu=[0-9]+ / {
+	raw[++n] = substr($1, 5) + 0
+	esu[n] = substr($2, 5) + 0
+	if ((getline) > 0 && /^[0-9]+$/) stamp[n] = $1
+}
+section == "@temperature" && $2 == "temperature:" && $3 ~ /^-?[0-9]+([.][0-9]+)?$/ {
+	if (!seen || $3 > peak) peak = $3
+	seen = 1
+}
+END {
+	elapsed = stamp[2] - stamp[1]
+	if (n != 2 || !stamp[1] || elapsed <= 0 || esu[1] != esu[2]) {
+		print "Invalid RAPL readings or elapsed time." > "/dev/stderr"
+		exit 1
+	}
+	delta = raw[2] - raw[1]
+	if (delta < 0) delta += 4294967296
+	printf "%ds pkg=%.2fW temp ", elapsed, delta / (2 ^ esu[1]) / elapsed
+	if (samples) printf "avg=%.1f max=%.1f", total / samples, maximum
+	else printf "N/A"
+	printf " cpu: "
+	for (c in cpu)
+		if (cpu[c] > 0.05) printf "%s=%.0f%% ", c, 100 * cpu[c] / elapsed
+	printf "| ints:"
+	for (name in irq) {
+		rate = irq[name] / elapsed
+		if (rate >= 20 || name == "timer") printf " %s:%.1f/s", name, rate
+	}
+	print ""
+}')
+printf '%s [%s] %s\n' "$(date +%T)" "$label" "$report" | tee -a "${PMEAS_LOG:-/var/tmp/pmeas.txt}"
