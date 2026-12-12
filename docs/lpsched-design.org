@@ -37,9 +37,18 @@ accounts for skipped ticks at wakeup. That can skew the load in short
 intervals.
 
 Changes toward higher performance take effect immediately. In the other
-direction, the minimum delay is 500 ms. Without input notifications we
-poll every 500 ms in =powersave= and every 250 ms in other profiles.
-With notifications from Mahogany, the interval can reach 5 s.
+direction, the minimum delay is 500 ms.
+
+On AC we check EPP and both power limits every 30 s. If no foreground
+PID is set, we wait in =kevent= until the next check. We wake earlier
+on writes to =/var/run/lpsched.ac=, socket input or a termination signal.
+If we cannot watch the adapter file, we poll for changes.
+
+On battery we poll every 500 ms in =powersave= and every 250 ms in other
+profiles unless Mahogany has registered for input notifications. With
+notifications the interval can reach 5 s. We save the compositor PID and
+start time in =/var/run/lpsched.input=. After a daemon restart we reuse
+the registration if both values match the running process.
 
 See [[file:epp-load.org][EPP under load]] for the build times and [[file:nano-power-2026-12-11.org][Battery power limits]] for
 the PL1 and PL2 settings.
@@ -47,6 +56,32 @@ the PL1 and PL2 settings.
 The coalescing interval only applies to callouts marked =CALLOUT_SLACK=.
 None of the callouts in this tree have that flag.
 
+** AC measurements on kernel #236 (2026-12-12)
+
+We compared =26b2b76= and =1bcd332= on the X1 Nano. Mahogany was
+registered in both cases. EPP was 32 and both package limits were 40 W.
+We measured package power via RAPL. We had no battery discharge readings.
+
+In the first two minutes at idle, we counted 29 voluntary context
+switches for the old daemon and 8 for the new one. Package power rose
+from 0.243 and 0.223 W to 0.540 and 0.621 W. We repeated the test in
+both orders because of that increase.
+
+We restarted the daemon before each run and waited 15 s. We counted
+voluntary context switches in =ps= over 45 s at idle. The timer rate
+includes all CPUs. We then ran =burst 30 100000000 500= for 15 s.
+
+| daemon | idle W | switches | timers/s | burst W | mean ms | p95 ms |
+|--------+--------+----------+----------+---------+---------+--------|
+| old    |  0.193 |       11 |      8.1 |   3.618 |   207.3 |  207.9 |
+| new    |  0.254 |        4 |      8.1 |   3.581 |   207.4 |  207.6 |
+| new    |  0.186 |        4 |      7.4 |   3.558 |   207.0 |  207.6 |
+| old    |  0.172 |       11 |      7.9 |   3.577 |   207.3 |  207.9 |
+
+We consistently measured fewer context switches in the daemon. Idle
+power was higher in both pairs, by 0.061 and 0.014 W. The larger initial
+increase did not recur. Two pairs are too few to establish a change in
+package power or timer interrupt rate.
 * Original proposal (2026-09-19)
 
 In September, user processes frequently woke idle cores even with tickless

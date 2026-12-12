@@ -30,9 +30,9 @@ We cannot infer the hottest core from those readings.
 
 * Repeating the comparison on the Nano
 
-1. Log in as =mag=. Work in =userland/fftest/= on a writable copy of the
-   repository. Use a separate Firefox profile in =prof/= and copy the
-   usual =user.js= into it.
+1. Log in as =mag=. Change to =/var/tmp/fftest/= on the Nano or
+   =userland/fftest/= in a writable checkout. Use a separate Firefox
+   profile in =prof/= and copy the usual =user.js= into it.
 2. Put the 1080p30 clip in =test.webm= and the 1440p60 clip in
    =vp9-1440p60.webm=.
 3. In StumpWM, run =sh run-matrix.sh x=. Repeat under Mahogany with
@@ -40,11 +40,28 @@ We cannot infer the hottest core from those readings.
    Check that the clips play. Muted playback allows the panel to blank.
 4. Compare the 60-second samples in =pmeas.txt= in this directory.
 
-At exit we turn the panel on and set the blanking timeout to 300 s.
-Under Mahogany we also set the dimming timeout to 120 s. Reapply any
-custom timeouts after the test.
+Under Mahogany we restore the group, panel state and idle timeouts on
+exit. Under X we turn the panel on and set the blanking timeout to 300 s.
+Reapply any custom X timeouts after the test.
 
 For each temperature sample we take the highest reading across four
 cores. The results include the mean and maximum of those readings.
 The timer rate includes all CPUs. Other interrupt sources appear at
 20 interrupts per second or more.
+
+* Refresh rate and GPU frequency on the Nano
+
+Use the root-owned scripts in =/var/tmp/rps/= under Mahogany. Leave
+groups 5 and 6 free. Run one of these commands as root:
+
+- To compare 60 Hz and 30 Hz during a Firefox animation, run
+  =sh /var/tmp/rps/refresh-ab.sh 1=. Read =/var/tmp/rps/refresh-ab.txt=.
+- To compare GPU frequency policies during the same animation at 60 Hz,
+  run =sh /var/tmp/rps/rps-ff.sh 1 45=.
+- For VP9 playback in mpv, run =sh /var/tmp/rps/rps-ab.sh 1 60=.
+  Read =/var/tmp/rps/rps-ab.txt= for both GPU tests.
+
+We run the desktop programs as =mag=. During these tests we stop
+=lpschedd= and set EPP to 240. On exit we restore the previous settings.
+To measure GT RC6 residency, install =memread= in =/var/tmp/rps/= as
+root. Without that copy, the RC6 column contains =N/A=.
