@@ -75,6 +75,7 @@ __KERNEL_RCSID(0, "$NetBSD: kern_clock.c,v 1.151 2023/09/02 17:44:59 riastradh E
 #include "opt_dtrace.h"
 #include "opt_gprof.h"
 #include "opt_multiprocessor.h"
+#include "opt_sched.h"
 #endif
 
 #include <sys/param.h>
@@ -141,6 +142,11 @@ static int hardclock_ticks;
 static int hardscheddiv; /* hard => sched divider (used if schedhz == 0) */
 static int psdiv;			/* prof => stat divider */
 int	psratio;			/* ratio: prof / stat */
+
+#ifdef SCHED_4BSD
+static int sched_solo __read_mostly = 1;
+static u_int sched_solo_skips;
+#endif
 
 struct clockrnd {
 	struct krndsource source;
@@ -283,6 +289,16 @@ initclocks(void)
 		       SYSCTL_DESCR("Number of hardclock ticks"),
 		       NULL, 0, &hardclock_ticks, sizeof(hardclock_ticks),
 		       CTL_KERN, KERN_HARDCLOCK_TICKS, CTL_EOL);
+#ifdef SCHED_4BSD
+	sysctl_createv(&clog, 0, NULL, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "sched_solo",
+	    SYSCTL_DESCR("Skip rescheduling a lone user thread on a first-class CPU"),
+	    NULL, 0, &sched_solo, 0, CTL_KERN, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&clog, 0, NULL, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READONLY, CTLTYPE_INT, "sched_solo_skips",
+	    SYSCTL_DESCR("Number of round-robin reschedules skipped"),
+	    NULL, 0, &sched_solo_skips, 0, CTL_KERN, CTL_CREATE, CTL_EOL);
+#endif
 
 	rndsource_setcb(&hardclockrnd.source, clockrnd_get, &hardclockrnd);
 	rnd_attach_source(&hardclockrnd.source, "hardclock", RND_TYPE_SKEW,
@@ -296,6 +312,49 @@ initclocks(void)
 			RND_FLAG_HASCB));
 	}
 }
+
+#ifdef SCHED_4BSD
+/*
+ * After two quanta, 4BSD normally requests a context switch.
+ * If the only choice is to run the same LWP, check again in one quantum.
+ * Keep SPCF_SEENRR set for the next check if a peer arrives.
+ */
+static bool
+hardclock_solo(struct cpu_info *ci, struct lwp *l, struct clockframe *frame)
+{
+	struct schedstate_percpu *spc = &ci->ci_schedstate;
+	struct bintime rt;
+	bool solo;
+
+	if (!sched_solo || l == NULL || !CLKF_USERMODE(frame) ||
+	    (spc->spc_flags & SPCF_SEENRR) == 0 || !cpu_is_1stclass(ci) ||
+	    (l->l_pflag & LP_TELEPORT) != 0)
+		return false;
+
+	/* Account for whole seconds of CPU time for RLIMIT_CPU. */
+	binuptime(&rt);
+	lwp_lock(l);
+	bintime_sub(&rt, &l->l_stime);
+	bintime_add(&rt, &l->l_rtime);
+	solo = l->l_class == SCHED_OTHER && l->l_target_cpu == NULL &&
+	    rt.sec == l->l_rtime.sec;
+	lwp_unlock(l);
+	if (!solo)
+		return false;
+
+	spc_lock(ci);
+	solo = spc->spc_count == 0 && spc->spc_migrating == NULL &&
+	    (spc->spc_flags & (SPCF_OFFLINE | SPCF_IDLE | SPCF_SHOULDYIELD)) == 0 &&
+	    ci->ci_want_resched == 0 && ci->ci_data.cpu_softints == 0 &&
+	    l->l_dopreempt == 0;
+	if (solo)
+		spc->spc_ticks = sched_rrticks;
+	spc_unlock(ci);
+	if (solo)
+		atomic_inc_uint(&sched_solo_skips);
+	return solo;
+}
+#endif
 
 /*
  * The real-time timer, interrupting hz times per second.
@@ -338,8 +397,12 @@ hardclock(struct clockframe *frame)
 			ci->ci_schedstate.spc_schedticks = hardscheddiv;
 		}
 	}
-	if ((--ci->ci_schedstate.spc_ticks) <= 0)
-		sched_tick(ci);
+	if (--ci->ci_schedstate.spc_ticks <= 0) {
+#ifdef SCHED_4BSD
+		if (!hardclock_solo(ci, l, frame))
+#endif
+			sched_tick(ci);
+	}
 
 	if (CPU_IS_PRIMARY(ci)) {
 		atomic_store_relaxed(&hardclock_ticks,
