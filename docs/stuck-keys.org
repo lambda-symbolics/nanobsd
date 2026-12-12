@@ -42,3 +42,20 @@ sequences; every per-key press count must return to 0.
 cc -I/usr/pkg/include -o keytest keytest.c -L/usr/pkg/lib -Wl,-R/usr/pkg/lib -linput
 ./keytest    # RESULT: all press counts back to 0
 #+end_src
+
+* Missed physical clicks on the X1 Nano (2026-12-12)
+
+Firefox sometimes ignored a physical click on the pad or a TrackPoint
+button. We found two ways to lose a button release in the kernel:
+
+1. The clickpad can report a change in button state with no finger on
+   the pad. In =imt_intr= we discarded such reports when no multi-packet
+   frame was open. In #238 we report the change to =wsmouse=.
+2. Both devices use =wsmouse_input=. If you released the left button
+   and pressed the right one in the same packet, we could report two
+   presses. We now check the state of each changed button separately.
+
+Run =sh tests/imt-click.sh= from the repository root to replay synthetic
+pad reports and all 64 transitions between three-button states. We have
+not captured a missed Firefox click, so we cannot tell whether either
+bug caused it.

@@ -980,7 +980,9 @@ imt_intr(struct ihidev *addr, void *buf, u_int len)
 			sc->sc_frame_expect = IMT_MAX_CONTACTS;
 		sc->sc_frame_n = 0;
 	} else if (sc->sc_frame_expect == 0) {
-		/* Continuation with no frame open; nothing to attach it to. */
+		/* Physical clicks and releases can arrive without contacts. */
+		if (btn != sc->sc_prev_btn)
+			imt_emit(sc, btn);
 		return;
 	}
 

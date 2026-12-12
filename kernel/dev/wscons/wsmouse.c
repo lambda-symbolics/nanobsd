@@ -485,6 +485,8 @@ wsmouse_input(device_t wsmousedev, u_int btns /* 0 is up */,
 		 */
 		btnno = ffs(d) - 1;
 		KASSERT(btnno >= 0);
+		/* Other buttons in the same packet may change direction. */
+		d = 1U << btnno;
 
 		if (nevents >= __arraycount(events)) {
 			aprint_error_dev(sc->sc_base.me_dv,
@@ -498,12 +500,12 @@ wsmouse_input(device_t wsmousedev, u_int btns /* 0 is up */,
 		events[nevents].value = btnno;
 		nevents++;
 
-		ub ^= (1 << btnno);
+		ub ^= d;
 
 		/*
 		 * Program button repeating if configured for this button.
 		 */
-		if ((mb & d) && (sc->sc_repeat.wr_buttons & (1 << btnno)) &&
+		if ((mb & d) && (sc->sc_repeat.wr_buttons & d) &&
 		    sc->sc_repeat.wr_delay_first > 0) {
 			sc->sc_repeat_button = btnno;
 			sc->sc_repeat_delay = sc->sc_repeat.wr_delay_first;
