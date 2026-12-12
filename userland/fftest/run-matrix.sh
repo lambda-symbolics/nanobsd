@@ -46,15 +46,24 @@ panel() {
 
 cleanup() {
 	status=$?
-	trap - EXIT HUP INT TERM
-	panel on || status=1
-	panel restore || status=1
+	trap - EXIT
+	trap '' HUP INT TERM
 	if [ "$started" = yes ]; then
 		sh ffkill.sh || status=1
+	fi
+	if [ "$session" = x ]; then
+		panel restore || status=1
+	else
+		restore_display matrix || status=1
 	fi
 	exit "$status"
 }
 
+if [ "$session" = wayland ]; then
+	. ./mh-state.sh
+	mh() { sh mhctl.sh "$1"; }
+	save_display || { echo 'Cannot read the Mahogany display settings.' >&2; exit 1; }
+fi
 started=no
 echo "=== matrix $tag $(date)" >>"$PMEAS_LOG"
 trap cleanup EXIT
@@ -72,10 +81,11 @@ for clip in 1080p30 1440p60; do
 	sh launch.sh "$session" "file://$PWD/$page"
 	started=yes
 	sleep 25
-	if [ ! -L prof/lock ]; then
-		echo "Check ff-$session.log for startup errors." >&2
-		exit 1
-	fi
+	read -r pid < ff.pid
+	case $(readlink prof/lock) in
+	*+"$pid") ;;
+	*) echo "Check ff-$session.log for startup errors." >&2; exit 1 ;;
+	esac
 	sh gl.sh >>"$PMEAS_LOG"
 	sh ../pmeas "$tag-$clip-visible-on" 60
 	group 5

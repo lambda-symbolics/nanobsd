@@ -6,6 +6,7 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/fftest/prof"
 cd "$d/fftest"
+cp "$root/mh-state.sh" .
 for f in ../pmeas play.html play-vp9-1440p60.html test.webm vp9-1440p60.webm; do
 	echo fixture > "$f"
 done
@@ -38,7 +39,8 @@ rm prof/lock
 sh() {
 	echo "$*" >> actions
 	case $1 in
-	launch.sh) ln -s 'host:+123' prof/lock ;;
+	mhctl.sh) echo '(2 60000 NIL 450 1 1)' ;;
+	launch.sh) echo 123 > ff.pid; ln -s 'host:+123' prof/lock ;;
 	ffkill.sh) rm prof/lock ;;
 	../pmeas) [ "$2" != "${fail_at-}" ] ;;
 	esac
@@ -54,6 +56,7 @@ fail_at=MH-1080p30-visible-off matrix wayland
 status=$?
 set -e
 [ "$status" -ne 0 ]
-[ "$(tail -3 actions)" = 'mhform.sh mh-on.lisp
-mhform.sh mh-restore.lisp
-ffkill.sh' ]
+grep -q '^ffkill.sh$' actions
+grep -q '^mhgrp.sh 2$' actions
+grep -q 'idle-blank-seconds\* 450' actions
+[ "$(tail -1 actions)" = 'mhform.sh mh-off.lisp' ]
