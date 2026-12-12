@@ -82,6 +82,43 @@ We consistently measured fewer context switches in the daemon. Idle
 power was higher in both pairs, by 0.061 and 0.014 W. The larger initial
 increase did not recur. Two pairs are too few to establish a change in
 package power or timer interrupt rate.
+
+** Battery measurements on kernel #236 (2026-12-12)
+
+We only tested the new daemon (=1bcd332=) on battery. The panel was
+blanked. After we unplugged the Nano, EPP rose from 32 to 240. The
+package limits fell from 40 W to 5 W for PL1 and 15 W for PL2.
+
+We waited one minute at idle and measured for 61 s. The mean of 12
+battery readings was 1.082 W. The package drew 0.202 W on average
+and spent 98.3% of the time in PC10. We counted 14 voluntary context
+switches in =lpschedd= and 8.0 timer interrupts per second across all
+CPUs.
+
+We then ran =burst 250 100000000 500=. Each burst consisted of 100
+million xorshift steps. We scheduled one burst every 500 ms. The
+mean time per burst was 481.7 ms and the maximum was 502.4 ms.
+
+During the second minute, PC10 residency was 3.2%. The battery
+discharge rate rose from 1.863 to 3.891 W. The mean was 2.239 W,
+less than the 2.712 W we measured for the package alone. We discarded
+that battery average because the rate had yet to settle.
+
+We repeated the test for 500 bursts over 250 s. The mean time per
+burst was 481.8 ms. The 95th percentile was 488.8 ms and the maximum
+was 502.6 ms. We sampled the discharge rate every 5 s and measured
+package energy via RAPL.
+
+| Minute | Duration | Mean discharge rate | Mean package power |
+|--------+----------+---------------------+--------------------|
+|      1 |     60 s |             3.578 W |            2.711 W |
+|      2 |     60 s |             3.886 W |            2.719 W |
+|      3 |     61 s |             3.877 W |            2.673 W |
+|      4 |     60 s |             3.880 W |            2.717 W |
+
+Over the last two intervals the mean discharge rate was 3.88 W.
+Over the same 121 s the reported charge fell from 41.74 to 41.58 Wh,
+equivalent to 4.76 W. We could not account for the difference.
 * Original proposal (2026-09-19)
 
 In September, user processes frequently woke idle cores even with tickless
