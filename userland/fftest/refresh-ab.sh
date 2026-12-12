@@ -40,12 +40,14 @@ su mag -c "sh $T/mhgrp.sh 5" > /dev/null; sleep 10; meas anim-other-group
 su mag -c "sh $T/mhgrp.sh 6" > /dev/null; sleep 5
 su mag -c "sh $T/mhform.sh $T/mh-off.lisp" > /dev/null; sleep 10; meas anim-panel-off
 su mag -c "sh $T/mhform.sh $T/mh-on.lisp" > /dev/null; sleep 3
-sh $T/ffkill.sh; sleep 5
+su mag -c "sh $T/ffkill.sh"
+sleep 5
 su mag -c "sh $T/launch.sh wayland file://$T/anim.html?static"; sleep 25
 meas still-page
 su mag -c "sh $T/mhform.sh $T/mh-off.lisp" > /dev/null; sleep 10; meas still-page-panel-off
 su mag -c "sh $T/mhform.sh $T/mh-on.lisp" > /dev/null; sleep 3
-sh $T/ffkill.sh; sleep 5
+su mag -c "sh $T/ffkill.sh"
+sleep 5
 su mag -c "sh $T/mhform.sh $T/mh-off.lisp" > /dev/null; sleep 10; meas no-firefox-panel-off
 su mag -c "sh $T/mhform.sh $T/mh-on.lisp" > /dev/null; sleep 3
 mh "(mahogany::refresh-start)" > /dev/null

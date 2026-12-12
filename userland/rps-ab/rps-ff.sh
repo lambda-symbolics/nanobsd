@@ -20,7 +20,8 @@ while [ $i -lt $reps ]; do
 	for p in stock timer; do policy $p; sleep 10; meas ff-anim-$p; done
 	i=$((i + 1))
 done
-sh $T/ffkill.sh; sleep 3
+su mag -c "sh $T/ffkill.sh"
+sleep 3
 policy timer
 mh "(mahogany::refresh-start)" > /dev/null
 su mag -c "sh $T/mhform.sh $T/mh-restore.lisp" > /dev/null

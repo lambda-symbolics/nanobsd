@@ -1,26 +1,95 @@
 #!/bin/sh
-# run-matrix.sh x|wayland: per clip, visible/hidden with the panel on, then panel off
+# Run as mag in the desktop session under test.
+set -eu
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/pkg/bin
-T=/var/tmp/fftest; s=$1; tag=$( [ $s = x ] && echo X || echo MH )
-grp() { if [ $s = x ]; then k=$( [ $1 = 6 ] && echo super+t || echo super+h ); su mag -c "sh $T/xkey.sh $k"; else su mag -c "sh $T/mhgrp.sh $1" > /dev/null; fi; }
-panel() { if [ $s = x ]; then su mag -c "sh $T/xset.sh $1"; else su mag -c "sh $T/mhform.sh $T/mh-$1.lisp" > /dev/null; fi; }
-echo "=== matrix $tag $(date)" >> /var/tmp/pmeas.txt
-panel on; sleep 5
-/var/tmp/pmeas.sh $tag-idle-on 60
-for clip in test vp9-1440p60; do
-	c=$( [ $clip = test ] && echo 1080p30 || echo 1440p60 )
-	page=file:///var/tmp/fftest/play.html; [ $clip = test ] || page=file:///var/tmp/fftest/play-$clip.html
-	grp 6; sleep 2
-	su mag -c "sh $T/launch.sh $s $page"; sleep 25
-	echo "  $c gl: $(sh $T/gl.sh | tr '\n' ' ')" >> /var/tmp/pmeas.txt
-	/var/tmp/pmeas.sh $tag-$c-visible-on 60
-	grp 5; sleep 10
-	/var/tmp/pmeas.sh $tag-$c-hidden-on 60
-	grp 6; sleep 5
-	panel off; sleep 10
-	/var/tmp/pmeas.sh $tag-$c-visible-off 60
-	panel on; sleep 3
-	sh $T/ffkill.sh; sleep 5
+cd "$(dirname "$0")"
+case ${1-} in
+x) tag=X ;;
+wayland) tag=MH ;;
+*) echo 'usage: run-matrix.sh x|wayland' >&2; exit 2 ;;
+esac
+session=$1
+if [ "$(id -un)" != mag ]; then
+	echo 'Run the video tests as mag.' >&2
+	exit 1
+fi
+export PMEAS_LOG="$PWD/pmeas.txt"
+for file in play.html test.webm play-vp9-1440p60.html vp9-1440p60.webm ../pmeas; do
+	if [ ! -s "$file" ]; then
+		echo "Missing or empty file: $file" >&2
+		exit 1
+	fi
 done
-panel restore
-echo "=== matrix $tag done" >> /var/tmp/pmeas.txt
+if [ ! -d prof ] || [ ! -w prof ] || [ -L prof/lock ]; then
+	echo 'Use a writable, unlocked Firefox profile in prof/.' >&2
+	exit 1
+fi
+
+group() {
+	if [ "$session" = x ]; then
+		case $1 in
+		6) sh xkey.sh super+t ;;
+		5) sh xkey.sh super+h ;;
+		esac
+	else
+		sh mhgrp.sh "$1" >/dev/null
+	fi
+}
+
+panel() {
+	if [ "$session" = x ]; then
+		sh xset.sh "$1"
+	else
+		sh mhform.sh "mh-$1.lisp" >/dev/null
+	fi
+}
+
+cleanup() {
+	status=$?
+	trap - EXIT HUP INT TERM
+	panel on || status=1
+	panel restore || status=1
+	if [ "$started" = yes ]; then
+		sh ffkill.sh || status=1
+	fi
+	exit "$status"
+}
+
+started=no
+echo "=== matrix $tag $(date)" >>"$PMEAS_LOG"
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+panel on
+sleep 5
+sh ../pmeas "$tag-idle-on" 60
+for clip in 1080p30 1440p60; do
+	case $clip in
+	1080p30) page=play.html ;;
+	1440p60) page=play-vp9-1440p60.html ;;
+	esac
+	group 6
+	sleep 2
+	sh launch.sh "$session" "file://$PWD/$page"
+	started=yes
+	sleep 25
+	if [ ! -L prof/lock ]; then
+		echo "Check ff-$session.log for startup errors." >&2
+		exit 1
+	fi
+	sh gl.sh >>"$PMEAS_LOG"
+	sh ../pmeas "$tag-$clip-visible-on" 60
+	group 5
+	sleep 10
+	sh ../pmeas "$tag-$clip-hidden-on" 60
+	group 6
+	sleep 5
+	panel off
+	sleep 10
+	sh ../pmeas "$tag-$clip-visible-off" 60
+	panel on
+	sleep 3
+	started=no
+	sh ffkill.sh
+	sleep 5
+done
+echo "=== matrix $tag done" >>"$PMEAS_LOG"

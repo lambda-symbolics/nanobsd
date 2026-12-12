@@ -1,9 +1,13 @@
-#+TITLE: Firefox video: Mahogany against X/StumpWM
+#+TITLE: Firefox video power on Mahogany and StumpWM
 #+DATE: 2026-09-30
 
-The question was whether Mahogany runs hotter than X with Firefox playing
-video.  It does not.  Package power (RAPL), kernel 129, throwaway profile
-with the live user.js, local muted testsrc2 clips, panel state forced:
+With the video visible, CPU package power differed by less than 0.1 W
+between the two sessions. The largest difference was at 1440p60 with the
+panel off: 7.24 W under X and 0.52 W under Wayland.
+
+We measured package power via RAPL on kernel #129. We used local, muted
+VP9 clips generated from =testsrc2= and a temporary Firefox profile with
+our usual =user.js=. We set the panel state explicitly for each test.
 
 | clip         | state                | X / StumpWM     | Mahogany        |
 |--------------+----------------------+-----------------+-----------------|
@@ -14,17 +18,33 @@ with the live user.js, local muted testsrc2 clips, panel state forced:
 | 1440p60      | other group          | 7.26 W          | 1.11 W          |
 | 1440p60      | panel off            | 7.24 W          | 0.52 W          |
 
-Firefox renders with iris (hardware WebRender) in both.  Under Wayland it
-stops decoding when its window is hidden or the panel is blanked (Mahogany
-marks views suspended); under X it decodes regardless.  The heat was the
-software VP9/AV1 decode, fixed by VA-API (see =vaapi.org=).
+We used hardware WebRender with the iris driver in both sessions. Under
+Mahogany, Firefox stopped decoding video when we hid the window or turned
+off the panel. Mahogany marked the view as suspended. Under X, Firefox
+continued decoding. For separate tests of hardware decoding, see
+[[file:vaapi.org][VA-API]].
 
-Traps met on the way: a muted video takes no idle inhibitor, so both
-sessions blank the panel mid-test (hold it with =userland/fftest/xset.sh on=
-or =mh-on.lisp=); Firefox rewrites its argv, so stop the test instance
-through its profile lock (=ffkill.sh=); NetBSD's ps has no =pid== syntax.
+Treat the two temperatures as single-core readings. On the Nano, only the
+last of the four =envstat -d= options in the original =pmeas= took effect.
+We cannot infer the hottest core from those readings.
 
-Tools: =userland/pmeas LABEL SECONDS= samples RAPL (=machdep.cidle.rapl=),
-per-class CPU, interrupt rates and temperatures into =/var/tmp/pmeas.txt=;
-=userland/fftest/run-matrix.sh x|wayland= runs the table above (expects the
-scripts and clips in =/var/tmp/fftest=).
+* Repeating the comparison on the Nano
+
+1. Log in as =mag=. Work in =userland/fftest/= on a writable copy of the
+   repository. Use a separate Firefox profile in =prof/= and copy the
+   usual =user.js= into it.
+2. Put the 1080p30 clip in =test.webm= and the 1440p60 clip in
+   =vp9-1440p60.webm=.
+3. In StumpWM, run =sh run-matrix.sh x=. Repeat under Mahogany with
+   =sh run-matrix.sh wayland=. Leave groups 5 and 6 free for the test.
+   Check that the clips play. Muted playback allows the panel to blank.
+4. Compare the 60-second samples in =pmeas.txt= in this directory.
+
+At exit we turn the panel on and set the blanking timeout to 300 s.
+Under Mahogany we also set the dimming timeout to 120 s. Reapply any
+custom timeouts after the test.
+
+For each temperature sample we take the highest reading across four
+cores. The results include the mean and maximum of those readings.
+The timer rate includes all CPUs. Other interrupt sources appear at
+20 interrupts per second or more.
