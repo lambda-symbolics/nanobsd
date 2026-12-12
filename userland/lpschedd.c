@@ -18,6 +18,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/event.h>
 #include <sys/sched.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -26,7 +27,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -41,6 +41,7 @@
 #define	AC_FILE		"/var/run/lpsched.ac"
 #define	EPP_FILE	"/var/run/lpsched.epp0"	/* EPP found by the first instance */
 #define	SOCK_PATH	"/var/run/lpsched.sock"
+#define	INPUT_FILE	"/var/run/lpsched.input"
 
 #define	DOWNSHIFT_MS		500	/* how long a lower profile must persist */
 #define	PL_CHECK_MS		30000	/* Check both limits and EPP. */
@@ -79,7 +80,6 @@ static bool	 dryrun = false;		/* -n: don't write sysctls */
 static int	 sockfd = -1;
 static int	 compositor_pid = 0;		/* sends "input" datagrams */
 static int	 orig_epp = 128;
-static volatile sig_atomic_t quit = 0;
 
 static void
 logmsg(int pri, const char *fmt, ...)
@@ -135,7 +135,8 @@ read_ac_file(void)
 		return -1;
 	n = read(fd, buf, sizeof(buf) - 1);
 	close(fd);
-	if (n <= 0 || (buf[0] != '0' && buf[0] != '1'))
+	if ((n != 1 && !(n == 2 && buf[1] == '\n')) ||
+	    (buf[0] != '0' && buf[0] != '1'))
 		return -1;
 	return buf[0] == '1';
 }
@@ -145,16 +146,19 @@ static int
 seed_ac_envstat(void)
 {
 	FILE *fp;
-	char line[256];
+	char line[256], state[16];
 	int ac = -1;
 
 	fp = popen("/usr/sbin/envstat -d acpiacad0 2>/dev/null", "r");
 	if (fp == NULL)
 		return -1;
 	while (fgets(line, sizeof(line), fp) != NULL) {
-		if (strstr(line, "connected") == NULL)
+		if (sscanf(line, " connected: %15s", state) != 1)
 			continue;
-		ac = (strstr(line, "TRUE") != NULL || strstr(line, "ON") != NULL);
+		if (strcmp(state, "TRUE") == 0 || strcmp(state, "ON") == 0)
+			ac = 1;
+		else if (strcmp(state, "FALSE") == 0 || strcmp(state, "OFF") == 0)
+			ac = 0;
 	}
 	pclose(fp);
 	return ac;
@@ -436,6 +440,51 @@ open_socket(void)
 	return fd;
 }
 
+/* Check the start time as well as the PID after a daemon restart. */
+static bool
+compositor_info(int pid, struct kinfo_proc2 *proc)
+{
+	int mib[] = { CTL_KERN, KERN_PROC2, KERN_PROC_PID, pid, sizeof(*proc), 1 };
+	size_t len = sizeof(*proc);
+
+	return pid > 0 && sysctl(mib, 6, proc, &len, NULL, 0) == 0 &&
+	    len == sizeof(*proc) && proc->p_pid == pid;
+}
+
+static void
+save_compositor(int pid)
+{
+	struct kinfo_proc2 proc;
+	FILE *fp;
+
+	if (!compositor_info(pid, &proc))
+		return;
+	fp = fopen(INPUT_FILE, "w");
+	if (fp == NULL)
+		return;
+	fprintf(fp, "%d %u %u\n", pid, proc.p_ustart_sec, proc.p_ustart_usec);
+	fclose(fp);
+}
+
+static int
+read_compositor(void)
+{
+	struct kinfo_proc2 proc;
+	FILE *fp;
+	unsigned int sec, usec;
+	int pid, n;
+
+	fp = fopen(INPUT_FILE, "r");
+	if (fp == NULL)
+		return 0;
+	n = fscanf(fp, "%d %u %u", &pid, &sec, &usec);
+	fclose(fp);
+	if (n == 3 && compositor_info(pid, &proc) &&
+	    sec == proc.p_ustart_sec && usec == proc.p_ustart_usec)
+		return pid;
+	unlink(INPUT_FILE);
+	return 0;
+}
 static void
 handle_socket(int *fgpid)
 {
@@ -448,11 +497,11 @@ handle_socket(int *fgpid)
 		return;
 	buf[n] = '\0';
 	if (sscanf(buf, "input %d", &pid) == 1 && pid > 0) {
-		/* The main loop re-reads idle_ms right after this wakeup. */
-		if (pid != compositor_pid)
-			logmsg(LOG_INFO, "compositor %d reports input: polling "
-			    "every %d ms", pid, POLL_SLOW_MS);
-		compositor_pid = pid;
+		if (pid != compositor_pid) {
+			logmsg(LOG_INFO, "input from compositor %d", pid);
+			compositor_pid = pid;
+			save_compositor(pid);
+		}
 		return;
 	}
 	if (sscanf(buf, "fgpid %d", &pid) != 1 || pid < 0)
@@ -463,12 +512,33 @@ handle_socket(int *fgpid)
 	}
 }
 
+/* powerd truncates AC_FILE and writes one line on each adapter event. */
+static int
+watch_adapter(int queue)
+{
+	struct kevent change;
+	int fd;
+
+	fd = open(AC_FILE, O_RDONLY);
+	if (fd == -1)
+		return -1;
+	EV_SET(&change, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+	    NOTE_WRITE | NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE, 0, NULL);
+	if (kevent(queue, &change, 1, NULL, 0, NULL) == -1) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
 /* Poll for input more often if the compositor does not report it. */
 static int
-poll_timeout(enum profile cur, int pending, int idle_ms)
+poll_timeout(enum profile cur, int pending, int idle_ms, bool watching_ac)
 {
 	int left;
 
+	/* On AC, neither CPU load nor recent input affects the profile. */
+	if (cur == P_PERF && watching_ac && !pending)
+		return PL_CHECK_MS;
 	if (compositor_pid == 0)
 		return cur == P_POWERSAVE ? POLL_IDLE_MS : POLL_ACTIVE_MS;
 	if (pending > 0)
@@ -490,13 +560,6 @@ poll_timeout(enum profile cur, int pending, int idle_ms)
 	if (cur == P_BATCH)
 		return POLL_ACTIVE_MS * 4;
 	return POLL_SLOW_MS;
-}
-
-static void
-on_signal(int sig)
-{
-
-	quit = 1;
 }
 
 static void
@@ -534,11 +597,13 @@ usage(void)
 int
 main(int argc, char **argv)
 {
-	struct pollfd pfd;
+	struct kevent event, signals[2];
+	struct timespec delay;
+	int queue, acfd, status = 0;
 	enum profile cur = P_COUNT, want;
 	bool load_latched = false, one_latched = false;
 	int ac, idle_ms = 0, fgpid = 0, pending = 0, c, timeout, last_ac = -2;
-	uint64_t pending_since = 0, pl_checked = 0;
+	uint64_t elapsed, pending_since = 0, pl_checked = 0;
 	double load, load_max = 0.0;
 
 	while ((c = getopt(argc, argv, "dnb:i:H:L:P:Q:")) != -1) {
@@ -562,11 +627,19 @@ main(int argc, char **argv)
 			return 1;
 		}
 	}
-	/* Avoid replacing the socket or PID file of a running daemon. */
-	if (!dryrun)
-		pidfile(NULL);
-	signal(SIGTERM, on_signal);
-	signal(SIGINT, on_signal);
+	if (!dryrun && pidfile("lpschedd") == -1) {
+		logmsg(LOG_ERR, "pidfile: %s", strerror(errno));
+		return 1;
+	}
+	queue = kqueue();
+	EV_SET(&signals[0], SIGTERM, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	EV_SET(&signals[1], SIGINT, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	if (queue == -1 || kevent(queue, signals, 2, NULL, 0, NULL) == -1) {
+		logmsg(LOG_ERR, "kqueue: %s", strerror(errno));
+		return 1;
+	}
+	signal(SIGTERM, SIG_IGN);
+	signal(SIGINT, SIG_IGN);
 	signal(SIGHUP, SIG_IGN);
 
 	/* Save the original EPP across restarts until a clean exit. */
@@ -599,20 +672,22 @@ main(int argc, char **argv)
 		if (sysctlbyname("hw.ncpu", &n, &nlen, NULL, 0) == 0 && n > 0)
 			ncpu = n;
 	}
-	(void)cpu_busy(&load_max);
-
-	/* Without the socket a dry run polls for input, as with no compositor. */
+	acfd = watch_adapter(queue);
 	sockfd = dryrun ? -1 : open_socket();
+	if (sockfd != -1) {
+		EV_SET(&event, sockfd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+		if (kevent(queue, &event, 1, NULL, 0, NULL) == -1) {
+			logmsg(LOG_ERR, "watch socket: %s", strerror(errno));
+			close(sockfd);
+			unlink(SOCK_PATH);
+			sockfd = -1;
+		} else
+			compositor_pid = read_compositor();
+	}
+	sysctl_set("machdep.lpsched.fgpid", 0);
 	sysctl_set("machdep.lpsched.enabled", 1);
 
-	while (!quit) {
-		pfd.fd = sockfd;
-		pfd.events = POLLIN;
-		timeout = poll_timeout(cur, pending, idle_ms);
-		if (poll(&pfd, sockfd == -1 ? 0 : 1, timeout) > 0 &&
-		    (pfd.revents & POLLIN))
-			handle_socket(&fgpid);
-
+	for (;;) {
 		/* The WM reports focus changes but not process exits. */
 		if (fgpid != 0 && kill(fgpid, 0) == -1 && errno == ESRCH) {
 			fgpid = 0;
@@ -623,6 +698,7 @@ main(int argc, char **argv)
 			logmsg(LOG_INFO, "compositor %d gone: polling input "
 			    "again", compositor_pid);
 			compositor_pid = 0;
+			unlink(INPUT_FILE);
 		}
 
 		c = read_ac_file();
@@ -656,8 +732,36 @@ main(int argc, char **argv)
 			}
 		} else
 			pending = 0;
+
+		timeout = poll_timeout(cur, pending, idle_ms,
+		    acfd != -1 && c == 1 && fgpid == 0);
+		/* Input may arrive just before the next hardware check. */
+		elapsed = now_ms() - pl_checked;
+		if (elapsed >= PL_CHECK_MS)
+			timeout = 0;
+		else if (timeout > PL_CHECK_MS - (int)elapsed)
+			timeout = PL_CHECK_MS - (int)elapsed;
+		delay.tv_sec = timeout / 1000;
+		delay.tv_nsec = (timeout % 1000) * 1000000L;
+		c = kevent(queue, NULL, 0, &event, 1, &delay);
+		if (c == -1 && errno != EINTR) {
+			logmsg(LOG_ERR, "kevent: %s", strerror(errno));
+			status = 1;
+			break;
+		}
+		if (c == 1 && event.filter == EVFILT_SIGNAL)
+			break;
+		if (c == 1 && event.filter == EVFILT_READ)
+			handle_socket(&fgpid);
+		if (c == 1 && event.filter == EVFILT_VNODE &&
+		    (event.fflags & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE))) {
+			close(acfd);
+			acfd = -1;
+		}
+		if (acfd == -1)
+			acfd = watch_adapter(queue);
 	}
 
 	cleanup();
-	return 0;
+	return status;
 }

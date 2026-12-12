@@ -36,12 +36,10 @@ ifconfig iwx0 powersave
 # if the radio is unwanted for a long battery stretch.
 #/usr/local/bin/bluetooth off >/dev/null 2>&1
 
-# The supply in use, for brightness(1) and lpschedd(8); powerd's AC hook
-# keeps it current from here on.
-# The gefs+ commit interval follows it too (see the acadapter hook).
-case "$(envstat -d acpiacad0 2>/dev/null | awk '/connected/ { print $2 }')" in
-TRUE) echo 1 > /var/run/lpsched.ac; sysctl -w vfs.gefs.interval=30 >/dev/null 2>&1 ;;
-*)    echo 0 > /var/run/lpsched.ac; sysctl -w vfs.gefs.interval=90 >/dev/null 2>&1 ;;
+# Keep the last reading from powerd or lpschedd if envstat fails.
+case "$(envstat -d acpiacad0 2>/dev/null | awk '$1 == "connected:" { print $2 }')" in
+TRUE)  echo 1 > /var/run/lpsched.ac; sysctl -w vfs.gefs.interval=30 >/dev/null 2>&1 ;;
+FALSE) echo 0 > /var/run/lpsched.ac; sysctl -w vfs.gefs.interval=90 >/dev/null 2>&1 ;;
 esac
 
 # Power down the platform IPs nothing here drives (camera IPU, sensor hub,
