@@ -53,8 +53,58 @@ the registration if both values match the running process.
 See [[file:epp-load.org][EPP under load]] for the build times and [[file:nano-power-2026-12-11.org][Battery power limits]] for
 the PL1 and PL2 settings.
 
-The coalescing interval only applies to callouts marked =CALLOUT_SLACK=.
-None of the callouts in this tree have that flag.
+Only two callouts use =CALLOUT_SLACK=: the vmem hash table check every
+10 s and the name cache statistics update every 300 s.
+
+** Kernel #238 on the X1 Nano (2026-12-12)
+
+We traced =rt_timer_work= for 24 s on AC. We counted 25 calls on #236
+and none on #238. In #238 we start the one-second timer when we add the
+first route timer. After running the callbacks we check all queues again.
+We schedule another scan only if at least one queue contains a timer.
+
+With packing enabled, we prefer the CPU handling the interrupt for a
+background thread that can run there. The CPU must have been idle,
+its run queue must be empty and its SMT sibling must be idle. To count
+these decisions, enable =machdep.lpsched.stats_enabled= and run
+=vmstat -ev | grep lpsched=.
+
+For 22 s we set =machdep.lpsched.pack= to 1 and
+=machdep.lpsched.coalesce_ms= to 170. We chose a grid that does not
+divide the 10 s period evenly. We counted 33 local placements and three
+rounded deadlines. We then restored both AC settings to zero. A local
+placement does not tell us whether another core would have woken up.
+
+*** One runnable thread
+
+We kept the 100 Hz clock while a thread runs. We need the ticks for CPU
+accounting, process timers and profiling. With =kern.sched_solo= set to 1
+(the default), we can skip a round-robin reschedule when the only choice
+is the current user thread. We check again in one quantum. We use the
+normal scheduler if a peer is waiting, if migration or preemption is
+pending, or if we need to account for a whole second of CPU time.
+
+We ran =sh tests/nano-solo.sh= as root on #238 in a four-CPU guest and
+on the Nano. We pinned the test process to CPU 0. In each test the
+system-wide skip count rose by 19 in 3 s. On the Nano, two threads
+pinned to CPU 0 got 1.50 and 1.59 s of user time in 3 s. The kernel
+killed a third process when it exceeded its 2 s CPU limit.
+
+In the first pair of runs on the Nano we counted 15 involuntary switches
+with the check off and 90 with it on. We repeated the test in reverse
+order and counted 11, 18, 27 and 11 switches (on, off, off, on).
+To count the calls directly, we traced the test process with DTrace
+for four more runs of 3 s each:
+
+| kern.sched_solo | sched_tick | sched_resched_cpu | mi_switch |
+|-----------------+------------+-------------------+-----------|
+|               0 |         30 |                15 |        33 |
+|               1 |          9 |                 3 |        25 |
+|               1 |         12 |                 3 |        21 |
+|               0 |         30 |                17 |        95 |
+
+We saw fewer reschedule requests in both pairs. We did not measure
+battery power on #238.
 
 ** AC measurements on kernel #236 (2026-12-12)
 
@@ -417,13 +467,14 @@ four findings verified in source before changing anything.
    across the configurations being compared.  It reports batches completed and
    deadlines missed so a run that quietly did less work cannot read as a win.
 
-** Coalescing is now opt-in, and therefore inert
-=CALLOUT_SLACK= (0x0400) must be set by the callout's owner.  A duration
-threshold bounds how far a timeout is stretched but says nothing about whether
-its caller tolerates the delay, and callout(9) documents the requested time as
-the time requested.  Nothing in the tree sets the flag, so =coal_applied= is 0
-and =coal_noslack= counts thousands of declined callouts -- inert by design
-until specific housekeeping timers are audited and marked.
+** How much slack a callout can use
+
+For callouts marked =CALLOUT_SLACK= we round the deadline up to the
+next multiple of the grid interval in global ticks. At 100 Hz the extra
+delay is at most 10 ms in =balanced= and 40 ms in =powersave=. We count
+adjustments in =coal_applied=. We skip the adjustment for precise
+callouts, delays shorter than two grid intervals and delays that would
+exceed =INT_MAX= ticks after rounding.
 
 ** Tickless accounting: measured and repaired (third review)
 
