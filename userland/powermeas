@@ -1,16 +1,49 @@
 #!/bin/sh
-# powermeas SECONDS LABEL: average battery discharge rate and RAPL package power.
-export PATH=/sbin:/usr/sbin:/usr/bin:/bin:$PATH
-n=${1:-60}; label=${2:-sample}
-rapl() { sysctl -n machdep.cidle.rapl | sed 's/.*raw=\([0-9]*\).*uj_per_unit=\([0-9]*\).*/\1 \2/'; }
-set -- $(rapl); r0=$1; u=$2; t0=$(date +%s)
-sum=0; k=0; i=0
-while [ $i -lt $n ]; do
-	sleep 5; i=$((i+5))
-	w=$(envstat -d acpibat0 2>/dev/null | awk '/discharge rate/ {print $3}')
-	[ -n "$w" ] && { sum=$(echo "$sum + $w" | bc); k=$((k+1)); }
-done
-set -- $(rapl); r1=$1; t1=$(date +%s)
-pkg=$(echo "scale=3; ($r1 - $r0) * $u / 1000000 / ($t1 - $t0)" | bc)
-bat=$(echo "scale=3; $sum / $k" | bc)
-echo "$label: battery $bat W (avg of $k), package $pkg W over $((t1 - t0)) s"
+# Usage: powermeas [seconds [label]]
+# Measure battery discharge and package power over the same interval.
+set -eu
+export PATH=/sbin:/usr/sbin:/usr/bin:/bin LC_ALL=C
+seconds=${1:-60}
+label=${2:-sample}
+case $seconds in
+0*|*[!0-9]*) echo 'Expected a positive number of seconds.' >&2; exit 2 ;;
+esac
+
+sample() {
+	sysctl -n machdep.cidle.rapl
+	date +%s
+}
+
+{
+	sample
+	while [ "$seconds" -gt 0 ]; do
+		step=5
+		[ "$seconds" -ge 5 ] || step=$seconds
+		sleep "$step"
+		envstat -d acpibat0 || :
+		seconds=$((seconds - step))
+	done
+	sample
+} | LABEL="$label" awk '
+/^raw=[0-9]+ esu=[0-9]+ / {
+	raw[++n] = substr($1, 5) + 0
+	esu[n] = substr($2, 5) + 0
+	if ((getline) > 0 && /^[0-9]+$/) stamp[n] = $1
+}
+$1 == "discharge" && $2 == "rate:" && $3 ~ /^[0-9]+([.][0-9]+)?$/ && $4 == "W" {
+	sum += $3
+	count++
+}
+END {
+	elapsed = stamp[2] - stamp[1]
+	if (n != 2 || !stamp[1] || elapsed <= 0 || esu[1] != esu[2]) {
+		print "Invalid RAPL readings or elapsed time." > "/dev/stderr"
+		exit 1
+	}
+	# The 32-bit energy counter advances by 2^-esu joules per unit.
+	delta = raw[2] - raw[1]
+	if (delta < 0) delta += 4294967296
+	watts = delta / (2 ^ esu[1]) / elapsed
+	battery = count ? sprintf("%.3f W (avg of %d)", sum / count, count) : "N/A"
+	printf "%s: battery %s, package %.3f W over %d s\n", ENVIRON["LABEL"], battery, watts, elapsed
+}'
