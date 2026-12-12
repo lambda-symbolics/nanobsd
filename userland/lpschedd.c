@@ -1,68 +1,18 @@
 /*
- * lpschedd - LISPBSD laptop power governor.
+ * lpschedd is the power governor for the X1 Nano. See decide() for
+ * the profile rules and docs/epp-load.org for the measurements.
  *
- * Userland policy for the kernel's machdep.lpsched mechanisms plus the HWP
- * energy/performance preference.  The kernel stays policy-free; this daemon
- * picks a profile and writes the knobs.
+ * The powerd adapter script writes 1 for AC or 0 for battery to AC_FILE.
+ * At startup we can also read the adapter state from envstat(8).
  *
- * Inputs
- *   AC state    /var/run/lpsched.ac ("1"/"0"), written by powerd's acadapter
- *               hook; seeded from envstat(8) at startup.
- *   busy        CPU utilisation since the previous wakeup, with a hysteresis
- *               band: machdep.lpsched.cpu_idle, each CPU's idle time as the
- *               idle loop measured it against a monotonic clock, including
- *               an idle spell still in progress.  kern.cp_time, the
- *               statistics clock's samples, only as a fallback (cidle not
- *               loaded): a periodic job in step with that clock looked up to
- *               six times busier or quieter than it was, and under tickless
- *               idle a sleeping CPU posts its skipped ticks only when it
- *               wakes, so one window got the busy CPUs' work and a later one
- *               the sleepers' idle.  The 1-minute load average used
- *               before followed a change in work a minute late.  Also the
- *               busiest single CPU: one saturated thread on 8 logical CPUs
- *               is only 12.5 % of the machine, under the band.
- *   idle_ms     machdep.lpsched.idle_ms, ms since the last keyboard/mouse input.
- *   fgpid       "fgpid <pid>" datagrams on /var/run/lpsched.sock from the WM.
- *   input       "input <pid>" datagrams from a compositor (Mahogany) that sees
- *               every input event: sent when input arrives after a quiet
- *               spell.  While that compositor lives, input needs no polling,
- *               so the daemon wakes every POLL_SLOW_MS instead of 4 times a
- *               second (the kernel only recomputes the load every 5 s).
+ * Window managers send "fgpid <pid>" to SOCK_PATH on focus changes.
+ * Mahogany also sends "input <pid>" after a pause in input. With these
+ * notifications we can check machdep.lpsched.idle_ms less often.
  *
- * Outputs
- *   machdep.hwp.epp, machdep.lpsched.{enabled,pack,coalesce_ms,fgpid}
- *   machdep.hwp.pl1 (RAPL long-term package limit): lowered on battery to
- *   pl1_bat (-P, mW; 0 leaves it alone), the boot value on AC and at exit.
- *   machdep.hwp.pl2 (the burst limit): lowered on battery to pl2_bat (-Q,
- *   mW; 0, the default, leaves bursts alone), never below the PL1 in force,
- *   the boot value on AC and at exit.  PL1 caps sustained work (a build
- *   left running, a busy background page); PL2 caps the first seconds of
- *   it, which PL1's averaging window lets run far above PL1.  The
- *   values and both enable bits are re-checked every PL_CHECK_MS, as are
- *   the EPP every CPU's HWP request register really holds
- *   (machdep.hwp.epp_hw; machdep.hwp.epp only echoes the last write), as
- *   firmware may reset either at a
- *   resume or a charger change.
- *
- * Profiles
- *   perf        AC present: EPP perf, no packing, no coalescing.
- *   balanced    battery + input within the last boost_ms (-b, 1 s): the
- *               interaction boost.  It used to last the whole 10 s
- *               interactive window, holding EPP 128 long after the input
- *               that justified it.
- *   load        battery + busy + input within the interactive window, or
- *               one CPU saturated (a single busy thread) while input is
- *               that recent: someone is waiting on it.  The same thread
- *               unattended (a spinning background page) stays powersave.
- *   batch       battery + busy, no recent input.
- *   powersave   battery, not busy, no input within boost_ms.
- * Heavy load on battery no longer means EPP perf.  Measured on the X1 Nano
- * (docs/epp-load.org): a parallel build at EPP 32 or 128 took 25 s and the
- * most energy; 192 took 12 % longer for 11 % less, 224 took 47 % longer for
- * 27 % less, whole-machine energy over the same window.  EPP 32 was no
- * faster than 128 at all.
- * Upshifts (toward perf) apply immediately; downshifts wait until the
- * condition has held for DOWNSHIFT_MS (elapsed time, not a poll count).
+ * On battery, -P and -Q specify the sustained and burst power limits
+ * in mW. Zero disables management of the corresponding limit. Restore
+ * the boot limits on AC and at exit. Check the hardware periodically
+ * because firmware may reset the limits or EPP on resume.
  *
  * Build: cc -O2 -Wall -o lpschedd lpschedd.c -lutil
  */
@@ -93,8 +43,8 @@
 #define	SOCK_PATH	"/var/run/lpsched.sock"
 
 #define	DOWNSHIFT_MS		500	/* how long a lower profile must persist */
-#define	PL_CHECK_MS		30000	/* re-check the battery PL1 this often */
-#define	POLL_ACTIVE_MS		250	/* poll period in perf/balanced */
+#define	PL_CHECK_MS		30000	/* Check both limits and EPP. */
+#define	POLL_ACTIVE_MS		250
 #define	POLL_IDLE_MS		500	/* poll period in powersave */
 #define	POLL_SLOW_MS		5000	/* while a compositor reports input */
 
@@ -106,12 +56,7 @@ static const struct {
 	int epp, pack, coalesce_ms;
 } profiles[P_COUNT] = {
 	[P_PERF]      = { "perf",       32, 0,  0 },
-	/*
-	 * No packing in balanced: it is the second after input, when a
-	 * background LWP put on the busy core's idle SMT sibling slows the
-	 * thread the user waits for, and packing measured no energy gain
-	 * (RAPL, 3x interleaved, docs/lpsched-design.org).
-	 */
+	/* Avoid SMT contention just after input. See docs/lpsched-design.org. */
 	[P_BALANCED]  = { "balanced",  128, 0, 20 },
 	[P_LOAD]      = { "load",      192, 0,  0 },
 	[P_BATCH]     = { "batch",     224, 0,  0 },
@@ -178,7 +123,7 @@ sysctl_set(const char *name, int val)
 	return 0;
 }
 
-/* AC state from powerd's file; -1 if unknown. */
+/* Return 1 for AC, 0 for battery or -1 if the state is unknown. */
 static int
 read_ac_file(void)
 {
@@ -190,12 +135,12 @@ read_ac_file(void)
 		return -1;
 	n = read(fd, buf, sizeof(buf) - 1);
 	close(fd);
-	if (n <= 0)
+	if (n <= 0 || (buf[0] != '0' && buf[0] != '1'))
 		return -1;
 	return buf[0] == '1';
 }
 
-/* One-shot seed from envstat(8) so we know the state before powerd fires. */
+/* Read the adapter state before the first powerd event. */
 static int
 seed_ac_envstat(void)
 {
@@ -216,17 +161,19 @@ seed_ac_envstat(void)
 }
 
 static void
-write_ac_file(int ac)
+write_state(const char *path, int val)
 {
 	FILE *fp;
 
-	fp = fopen(AC_FILE, "w");
-	if (fp == NULL)
+	fp = fopen(path, "w");
+	if (fp == NULL) {
+		logmsg(LOG_WARNING, "%s: %s", path, strerror(errno));
 		return;
-	fprintf(fp, "%d\n", ac);
-	fclose(fp);
+	}
+	fprintf(fp, "%d\n", val);
+	if (fclose(fp) == EOF)
+		logmsg(LOG_WARNING, "%s: %s", path, strerror(errno));
 }
-
 static int
 read_epp_file(int *val)
 {
@@ -239,18 +186,6 @@ read_epp_file(int *val)
 	rv = (fscanf(fp, "%d", val) == 1) ? 0 : -1;
 	fclose(fp);
 	return rv;
-}
-
-static void
-write_epp_file(int val)
-{
-	FILE *fp;
-
-	fp = fopen(EPP_FILE, "w");
-	if (fp == NULL)
-		return;
-	fprintf(fp, "%d\n", val);
-	fclose(fp);
 }
 
 static void
@@ -271,7 +206,7 @@ decide(int ac, double busy, double busy_max, int idle_ms, bool *load_latched,
     bool *one_latched)
 {
 
-	if (ac != 0)			/* AC, or unknown: do no harm */
+	if (ac != 0)			/* Use perf if the AC state is unknown. */
 		return P_PERF;
 	if (*load_latched && busy < load_lo)
 		*load_latched = false;
@@ -299,123 +234,111 @@ now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/*
- * Busy fraction of all CPUs since the previous call from the measured idle
- * times (machdep.lpsched.cpu_idle: now, then each CPU's idle us), and of
- * the busiest CPU in *busy_max.  False if the kernel cannot provide them;
- * *reset forgets the previous sample.
- */
 static bool
-cpu_busy_measured(double *busy, double *busy_max, bool reset)
+read_sample(const char *name, uint64_t *buf, size_t count)
 {
-	static uint64_t *last, *cur;
-	static bool have;
-	size_t len = (size_t)(1 + ncpu) * sizeof(uint64_t);
+	size_t len = count * sizeof(*buf);
+
+	return sysctlbyname(name, buf, &len, NULL, 0) == 0 &&
+	    len == count * sizeof(*buf);
+}
+
+/* The first value is the timestamp in us. The rest are idle times in us. */
+static double
+measured_busy(const uint64_t *last, const uint64_t *cur, double *busy_max)
+{
 	uint64_t dt, didle, sum = 0;
 	double b;
 	int c;
 
-	*busy = *busy_max = 0.0;
-	if (reset)
-		have = false;
-	if (last == NULL) {
-		last = calloc(1 + (size_t)ncpu, sizeof(uint64_t));
-		cur = calloc(1 + (size_t)ncpu, sizeof(uint64_t));
-		if (last == NULL || cur == NULL)
-			return false;
+	if (cur[0] <= last[0])
+		return 0.0;
+	dt = cur[0] - last[0];
+	for (c = 1; c <= ncpu; c++) {
+		didle = cur[c] > last[c] ? cur[c] - last[c] : 0;
+		if (didle > dt)
+			didle = dt;
+		sum += didle;
+		b = 1.0 - (double)didle / dt;
+		if (b > *busy_max)
+			*busy_max = b;
 	}
-	if (sysctlbyname("machdep.lpsched.cpu_idle", cur, &len, NULL, 0) == -1 ||
-	    len != (size_t)(1 + ncpu) * sizeof(uint64_t)) {
-		have = false;
-		return false;
-	}
-	if (have && cur[0] > last[0]) {
-		dt = cur[0] - last[0];
-		for (c = 1; c <= ncpu; c++) {
-			didle = cur[c] > last[c] ? cur[c] - last[c] : 0;
-			if (didle > dt)
-				didle = dt;
-			sum += didle;
-			b = 1.0 - (double)didle / (double)dt;
+	return 1.0 - (double)sum / ((double)dt * ncpu);
+}
+
+/* kern.cp_time includes CPUSTATES counters per CPU. */
+static double
+sampled_busy(const uint64_t *last, const uint64_t *cur, double *busy_max)
+{
+	uint64_t total = 0, idle = 0, t, d;
+	double b;
+	int c, i;
+
+	for (c = 0; c < ncpu; c++) {
+		for (t = 0, i = 0; i < CPUSTATES; i++)
+			t += cur[c * CPUSTATES + i] - last[c * CPUSTATES + i];
+		d = cur[c * CPUSTATES + CP_IDLE] - last[c * CPUSTATES + CP_IDLE];
+		total += t;
+		idle += d;
+		if (t > 0) {
+			b = 1.0 - (double)d / t;
 			if (b > *busy_max)
 				*busy_max = b;
 		}
-		*busy = 1.0 - (double)sum / ((double)dt * ncpu);
 	}
-	memcpy(last, cur, (size_t)(1 + ncpu) * sizeof(uint64_t));
-	have = true;
-	return true;
+	return total ? 1.0 - (double)idle / total : 0.0;
 }
 
 /*
- * Busy fraction of all CPUs since the previous call (0 on the first), and
- * of the busiest single CPU in *busy_max: measured idle time when the
- * kernel has it, else kern.cp_time.  A buffer for every CPU's states makes
- * kern.cp_time return them all instead of their sum.  Changing source
- * starts that source's window afresh rather than diffing against a sample
- * taken before the switch.
+ * Return the busy fraction across all CPUs and put the largest per-CPU
+ * fraction in *busy_max. Prefer measured idle time because the kernel
+ * accounts for skipped ticks at wakeup.
  */
 static double
 cpu_busy(double *busy_max)
 {
+	static enum { NONE, IDLE_TIME, TICKS } source;
 	static uint64_t *last, *cur;
-	static bool have, measured, measured_valid;
-	double mbusy;
-	uint64_t total = 0, idle = 0, t, d;
-	size_t len = (size_t)ncpu * CPUSTATES * sizeof(uint64_t);
-	double busy = 0.0, b;
-	int c, i;
+	size_t nticks = (size_t)ncpu * CPUSTATES;
+	uint64_t *tmp;
+	double busy = 0.0;
 
 	*busy_max = 0.0;
-	if (cpu_busy_measured(&mbusy, busy_max, !measured_valid || !measured)) {
-		if (!measured)
-			logmsg(LOG_INFO, "busy from measured idle time");
-		measured = measured_valid = true;
-		have = false;
-		return mbusy;
-	}
-	if (measured || !measured_valid)
-		logmsg(LOG_INFO, "busy from kern.cp_time samples");
-	measured = false;
-	measured_valid = true;
-	if (last == NULL) {
-		last = calloc((size_t)ncpu * CPUSTATES, sizeof(uint64_t));
-		cur = calloc((size_t)ncpu * CPUSTATES, sizeof(uint64_t));
-		if (last == NULL || cur == NULL)
+	if (cur == NULL) {
+		/* Both samples must fit the larger kern.cp_time array. */
+		cur = calloc(nticks, 2 * sizeof(*cur));
+		if (cur == NULL)
 			return 0.0;
+		last = cur + nticks;
 	}
-	if (sysctlbyname("kern.cp_time", cur, &len, NULL, 0) == -1 ||
-	    len != (size_t)ncpu * CPUSTATES * sizeof(uint64_t))
+
+	/* Take a new baseline if the units change or we miss a sample. */
+	if (read_sample("machdep.lpsched.cpu_idle", cur, (size_t)ncpu + 1)) {
+		if (source == IDLE_TIME)
+			busy = measured_busy(last, cur, busy_max);
+		else
+			logmsg(LOG_INFO, "CPU load source: measured idle time");
+		source = IDLE_TIME;
+	} else if (read_sample("kern.cp_time", cur, nticks)) {
+		if (source == TICKS)
+			busy = sampled_busy(last, cur, busy_max);
+		else
+			logmsg(LOG_INFO, "CPU load source: kern.cp_time");
+		source = TICKS;
+	} else {
+		source = NONE;
 		return 0.0;
-	if (have) {
-		for (c = 0; c < ncpu; c++) {
-			for (t = 0, i = 0; i < CPUSTATES; i++)
-				t += cur[c * CPUSTATES + i] -
-				    last[c * CPUSTATES + i];
-			d = cur[c * CPUSTATES + CP_IDLE] -
-			    last[c * CPUSTATES + CP_IDLE];
-			total += t;
-			idle += d;
-			if (t > 0) {
-				b = 1.0 - (double)d / (double)t;
-				if (b > *busy_max)
-					*busy_max = b;
-			}
-		}
-		if (total > 0)
-			busy = 1.0 - (double)idle / (double)total;
 	}
-	memcpy(last, cur, (size_t)ncpu * CPUSTATES * sizeof(uint64_t));
-	have = true;
+	tmp = last;
+	last = cur;
+	cur = tmp;
 	return busy;
 }
 
 /*
- * The PL2 for this supply: pl2_bat on battery, the boot value on AC, but
- * never below PL1: neither the PL1 being set (want1, 0 when PL1 is left
- * alone) nor the one the register holds, which a failed write or -P 0
- * leaves where it was.  A value with PL2_ENABLE clear is not enforced, so
- * a matching value alone is not enough.
+ * Keep PL2 at or above both the requested PL1 and the active PL1.
+ * They can differ after a failed write or if PL1 is unmanaged (-P 0).
+ * Check the enable bit even if the limit matches.
  */
 static void
 apply_pl2(int ac, int want1)
@@ -445,7 +368,6 @@ apply_pl2(int ac, int want1)
 	sysctl_set("machdep.hwp.pl2", want);	/* sets PL2_ENABLE too */
 }
 
-/* The PL1 and PL2 for this supply; re-applied when they drifted (resume, firmware). */
 static void
 apply_pl(int ac)
 {
@@ -456,18 +378,15 @@ apply_pl(int ac)
 		return;
 	}
 	want = ac == 0 ? (pl1_bat < pl1_boot ? pl1_bat : pl1_boot) : pl1_boot;
-	/*
-	 * Going to battery lowers PL1 first, coming back raises PL2 first, so
-	 * PL2 is never below PL1 in between.
-	 */
+	/* Lower PL1 first on battery. Raise PL2 first on AC. */
 	if (ac != 0)
 		apply_pl2(ac, want);
 	if (sysctl_get("machdep.hwp.pl1", &cur) == -1)
 		return;
-	/* A value with PL1_ENABLE clear is not enforced (older hwp: assume). */
+	/* Assume that PL1 is active on older kernels without pl1_enabled. */
 	if (sysctl_get("machdep.hwp.pl1_enabled", &en) == -1)
 		en = 1;
-	/* The register holds 1/8 W steps: allow for the rounding. */
+	/* Allow for rounding to the nearest 125 mW step. */
 	if (!en || cur <= want - 125 || cur >= want + 125) {
 		logmsg(LOG_INFO, "package PL1 %d%s -> %d mW (%s)", cur,
 		    en ? "" : " (not enabled)", want, ac == 0 ? "battery" : "AC");
@@ -477,10 +396,7 @@ apply_pl(int ac)
 		apply_pl2(ac, want);
 }
 
-/*
- * The profile's EPP against what the CPUs' request registers hold; rewrite
- * it on a mismatch (the hwp module programs every CPU on each write).
- */
+/* Check the hardware because machdep.hwp.epp is the last value written. */
 static void
 verify_epp(int p)
 {
@@ -491,7 +407,7 @@ verify_epp(int p)
 		return;
 	if (hw == profiles[p].epp)
 		return;
-	logmsg(LOG_INFO, "EPP in hardware %d, profile %s wants %d: rewriting",
+	logmsg(LOG_INFO, "EPP: hardware %d, profile %s %d",
 	    hw, profiles[p].name, profiles[p].epp);
 	sysctl_set("machdep.hwp.epp", profiles[p].epp);
 }
@@ -547,11 +463,7 @@ handle_socket(int *fgpid)
 	}
 }
 
-/*
- * How long to sleep.  Without a compositor reporting input, poll for it.
- * With one, wake only to confirm a downshift, when the interactive window
- * runs out, or every POLL_SLOW_MS for load and AC changes.
- */
+/* Poll for input more often if the compositor does not report it. */
 static int
 poll_timeout(enum profile cur, int pending, int idle_ms)
 {
@@ -650,35 +562,26 @@ main(int argc, char **argv)
 			return 1;
 		}
 	}
-	/*
-	 * A dry run observes beside the running daemon: it must not take its
-	 * pid file, its socket or its state files (an unlinked and rebound
-	 * socket would leave the daemon alive but deaf to the compositor).
-	 */
+	/* Avoid replacing the socket or PID file of a running daemon. */
 	if (!dryrun)
 		pidfile(NULL);
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	signal(SIGHUP, SIG_IGN);
 
-	/*
-	 * Remember the EPP we found.  A restart while a profile is active
-	 * must not adopt our own setting as the "original"; the first
-	 * instance's value lives in EPP_FILE until a clean exit removes it
-	 * (/var/run is cleared at boot, when sysctl.conf sets EPP anyway).
-	 */
+	/* Save the original EPP across restarts until a clean exit. */
 	if (read_epp_file(&orig_epp) == -1) {
 		if (sysctl_get("machdep.hwp.epp", &orig_epp) == -1)
 			orig_epp = 128;
 		if (!dryrun)
-			write_epp_file(orig_epp);
+			write_state(EPP_FILE, orig_epp);
 	}
 
 	ac = read_ac_file();
 	if (ac == -1) {
 		ac = seed_ac_envstat();
 		if (ac != -1 && !dryrun)
-			write_ac_file(ac);
+			write_state(AC_FILE, ac);
 	}
 	if (pl1_bat > 0 && sysctl_get("machdep.hwp.pl1_boot", &pl1_boot) == -1)
 		pl1_boot = 0;		/* hwp without RAPL: leave PL1 alone */
@@ -710,10 +613,7 @@ main(int argc, char **argv)
 		    (pfd.revents & POLLIN))
 			handle_socket(&fgpid);
 
-		/*
-		 * The WM only reports focus gains, so the last PID goes stale
-		 * when that window closes; drop it once the process is gone.
-		 */
+		/* The WM reports focus changes but not process exits. */
 		if (fgpid != 0 && kill(fgpid, 0) == -1 && errno == ESRCH) {
 			fgpid = 0;
 			sysctl_set("machdep.lpsched.fgpid", 0);
