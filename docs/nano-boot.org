@@ -1,13 +1,14 @@
 #+title: Booting LispBSD on the X1 Nano
 
 * Boot menu
-The menu timeout is three seconds. Choose 2 to boot the previous working
-kernel, #232. Choose 4 for the same kernel with console diagnostics and
-no splash. The default is #233. The backups of =/boot.cfg= and
-=/etc/rc.conf= are in =/root/boot233/old/= on the Nano.
+The default is #236 with stock init and [[file:tickless-clock.org][tickless idle]]. The timeout is
+three seconds. Choose 3 for console diagnostics on #236.
 
-Choose 6 to try [[file:../userland/lispinit/README.org][Lispinit]] on #234. Both #233 and #232 use stock init.
-For the menu before this addition, see =/root/boot234/old/boot.cfg=.
+- Choose 2 for the known good kernel (#232) or 4 for diagnostics on #232.
+- Choose 5 for the previous default (#233).
+- Choose 6 to try [[file:../userland/lispinit/README.org][Lispinit]] on #234.
+
+The previous menu is in =/root/boot236/boot.cfg= on the Nano.
 
 * When the logo appears
 The kernel used to draw the lambda at =intelfb0= attachment, after the

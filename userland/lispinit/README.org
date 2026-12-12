@@ -2,9 +2,9 @@
 
 * On the Nano
 Choose option 6 (#234) at boot to try Lispinit. For stock init, let the
-three seconds expire (#233) or choose option 2 (#232). For console
-diagnostics on #232 choose option 4. The backup of =/boot.cfg= is
-=/root/boot234/old/boot.cfg=.
+three seconds expire (#236) or choose option 2 (#232). For console
+diagnostics on #232 choose option 4. For the menu before the addition
+of Lispinit, see =/root/boot234/old/boot.cfg=.
 
 Check the running system as root:
 
