@@ -188,11 +188,10 @@ struct callout_cpu {
 	/*
 	 * LISPBSD: the earliest wheel expiry the tickless idle must honour
 	 * (non-deferrable callouts), cached so callout_next_ticks() does not
-	 * walk all BUCKETS on every idle entry.  Kept EXACT OR EARLY: the only
-	 * insertion into the wheel (callout_softclock) lowers it; removals and
-	 * firings can leave it early, which wakes the CPU once, finds the time
-	 * passed and rescans.  Valid for one generation of the deferrable
-	 * policy.  Under cc_lock.
+	 * walk all BUCKETS on every idle entry.  Under cc_lock, update
+	 * the cache on insertion if the new deadline is earlier.  After
+	 * removal the cached deadline may be early.  Rescan at expiry or
+	 * if the deferrable policy changes.
 	 */
 	u_int		cc_next_gen;	/* callout_next_gen when computed; 0 = never */
 	bool		cc_next_none;	/* no honoured callout in the wheel */
@@ -200,6 +199,7 @@ struct callout_cpu {
 	uint64_t	cc_next_hits;	/* idle entries answered from the cache */
 	uint64_t	cc_next_scans;	/* full wheel walks */
 	uint64_t	cc_deferred_skips; /* deferrable callouts passed over */
+	int		cc_idle_ticks;	/* sleep proposed at this tick, or 0 */
 };
 
 #ifdef DDB
@@ -493,6 +493,28 @@ lpsched_coalesce(const callout_impl_t *c, int to_ticks, int now)
 	return abs + delta;
 }
 
+static inline bool callout_next_honoured(const callout_impl_t *);
+
+/*
+ * A remote CPU can shorten the deadline after the idle CPU has checked
+ * the wheel.  Publish the proposed sleep and check it under cc_lock.
+ * cidle masks interrupts and uses MWAIT with interrupt break, so even
+ * an IPI sent before MWAIT wakes the CPU.  One kick suffices until the
+ * next idle check.  The first hardclock clears any stale proposal.
+ */
+static inline void
+callout_wake_earlier(struct callout_cpu *cc, const callout_impl_t *c)
+{
+#if defined(__amd64__) && defined(MULTIPROCESSOR)
+	if (cc->cc_idle_ticks > 1 && cc->cc_cpu != curcpu() &&
+	    (int)((unsigned)c->c_time - cc->cc_ticks) < cc->cc_idle_ticks &&
+	    callout_next_honoured(c)) {
+		cc->cc_idle_ticks = 0;
+		cpu_kick(cc->cc_cpu);
+	}
+#endif
+}
+
 /*
  * callout_schedule_locked:
  *
@@ -525,9 +547,10 @@ callout_schedule_locked(callout_impl_t *c, kmutex_t *lock, int to_ticks)
 		/* Leave on existing CPU. */
 		old_time = c->c_time;
 		c->c_time = lpsched_coalesce(c, to_ticks, occ->cc_ticks);
-		if (c->c_time - old_time < 0) {
+		if ((int)((unsigned)c->c_time - (unsigned)old_time) < 0) {
 			CIRCQ_REMOVE(&c->c_list);
 			CIRCQ_INSERT(&c->c_list, &occ->cc_todo);
+			callout_wake_earlier(occ, c);
 		}
 		mutex_spin_exit(lock);
 		return;
@@ -540,6 +563,7 @@ callout_schedule_locked(callout_impl_t *c, kmutex_t *lock, int to_ticks)
 		c->c_time = lpsched_coalesce(c, to_ticks, occ->cc_ticks);
 		c->c_flags |= CALLOUT_PENDING;
 		CIRCQ_INSERT(&c->c_list, &occ->cc_todo);
+		callout_wake_earlier(occ, c);
 	} else {
 		/* Move to this CPU. */
 		c->c_cpu = cc;
@@ -880,6 +904,7 @@ callout_hardclock(void)
 	cc = curcpu()->ci_data.cpu_callout;
 	mutex_spin_enter(cc->cc_lock);
 
+	cc->cc_idle_ticks = 0;
 	ticks = ++cc->cc_ticks;
 
 	MOVEBUCKET(cc, 0, ticks);
@@ -910,6 +935,8 @@ callout_hardclock(void)
 #define CALLOUT_NO_NEXT	0x3fffffff
 
 int callout_next_ticks(void);
+
+static int callout_idle_file = 1;
 
 /*
  * LispBSD: kern.callout_deferrable.  1 (default): callouts marked
@@ -985,6 +1012,11 @@ SYSCTL_SETUP(sysctl_kern_callout_setup, "kern.callout_deferrable")
 {
 	sysctl_createv(clog, 0, NULL, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "callout_idle_file",
+	    SYSCTL_DESCR("File future callouts on entry to tickless idle"),
+	    NULL, 0, &callout_idle_file, 0, CTL_KERN, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, NULL, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT,
 	    "callout_deferrable",
 	    SYSCTL_DESCR("Deferrable callouts do not wake an idle CPU (1) or do (0)"),
 	    sysctl_kern_callout_deferrable, 0, NULL, 0,
@@ -1024,6 +1056,8 @@ callout_setdeferrable(callout_t *cs, bool deferrable)
 		c->c_flags &= ~CALLOUT_DEFERRABLE;
 		/* It now counts: let its CPU's cache see it. */
 		c->c_cpu->cc_next_gen = 0;
+		if ((c->c_flags & CALLOUT_PENDING) != 0)
+			callout_wake_earlier(c->c_cpu, c);
 	}
 	mutex_spin_exit(lock);
 }
@@ -1047,10 +1081,43 @@ callout_next_note(struct callout_cpu *cc, const callout_impl_t *c)
 
 	if (cc->cc_next_gen != callout_next_gen || !callout_next_honoured(c))
 		return;
+	/* Compare delays so a new INT_MAX timeout cannot hide an expiry. */
 	if (cc->cc_next_none ||
-	    (int)((unsigned)c->c_time - (unsigned)cc->cc_next_time) < 0) {
+	    (int)((unsigned)c->c_time - cc->cc_ticks) <
+	    (int)((unsigned)cc->cc_next_time - cc->cc_ticks)) {
 		cc->cc_next_none = false;
 		cc->cc_next_time = c->c_time;
+	}
+}
+
+static inline void
+callout_file(struct callout_cpu *cc, callout_impl_t *c, int delta)
+{
+
+	KASSERT(delta > 0);
+	CIRCQ_INSERT(&c->c_list, BUCKET(cc, delta, c->c_time));
+	callout_next_note(cc, c);
+}
+
+/*
+ * New callouts wait on cc_todo until softclock runs.  Put future
+ * callouts on the wheel here to avoid a tick just to run softclock.
+ * Bound the work with interrupts masked.  Stop at the first callout
+ * due by the next tick so softclock runs those callbacks in order.
+ */
+static void
+callout_idle_drain(struct callout_cpu *cc)
+{
+	callout_impl_t *c;
+	int delta, i;
+
+	for (i = 0; i < 8 && !CIRCQ_EMPTY(&cc->cc_todo); i++) {
+		c = CIRCQ_FIRST(&cc->cc_todo);
+		delta = (int)((unsigned)c->c_time - cc->cc_ticks);
+		if (delta <= 1)
+			break;
+		CIRCQ_REMOVE(&c->c_list);
+		callout_file(cc, c, delta);
 	}
 }
 
@@ -1067,16 +1134,22 @@ callout_next_ticks(void)
 	uint64_t skipped = 0;
 
 	mutex_spin_enter(cc->cc_lock);
+	if (!CIRCQ_EMPTY(&cc->cc_todo)) {
+		if (callout_idle_file)
+			callout_idle_drain(cc);
+		if (!CIRCQ_EMPTY(&cc->cc_todo)) {
+			best = 0;
+			goto out;
+		}
+	}
 	/*
-	 * Read the generation before the policy: a scan that races a
-	 * policy change records the older generation and is redone.
+	 * Read the generation after filing.  If the policy changed during
+	 * insertion, callout_next_note() may have skipped a cache update.
+	 * Read the policy after the generation so that a later change
+	 * invalidates the result of the scan.
 	 */
 	gen = callout_next_gen;
 	membar_acquire();
-	if (!CIRCQ_EMPTY(&cc->cc_todo)) {
-		best = 0;
-		goto out;
-	}
 	if (cc->cc_next_gen == gen) {
 		if (cc->cc_next_none) {
 			cc->cc_next_hits++;
@@ -1114,6 +1187,7 @@ callout_next_ticks(void)
 	cc->cc_next_none = none;
 	cc->cc_next_time = earliest;
 out:
+	cc->cc_idle_ticks = best;
 	mutex_spin_exit(cc->cc_lock);
 	if (best < 0)
 		best = 0;
@@ -1156,8 +1230,7 @@ callout_softclock(void *v)
 		ticks = cc->cc_ticks;
 		delta = (int)((unsigned)c->c_time - (unsigned)ticks);
 		if (delta > 0) {
-			CIRCQ_INSERT(&c->c_list, BUCKET(cc, delta, c->c_time));
-			callout_next_note(cc, c);
+			callout_file(cc, c, delta);
 			continue;
 		}
 		if (delta < 0)

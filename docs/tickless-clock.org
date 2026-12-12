@@ -165,13 +165,14 @@ The wall clock never depended on this (timecounter), only hardclock-driven
 things: callouts, cp_time, scheduler ticks.
 
 ** Callout next-deadline cache (223d16b)
-=callout_next_ticks()= walked all 1024 buckets on every idle entry.  The
-wheel gains entries in one place only (softclock filing a callout), which
-now lowers a per-CPU cached earliest; removals and firings leave it early,
-which costs one wake-up that finds nothing due and rescans.  A generation
-bumped by =kern.callout_deferrable= invalidates it.  The deferred-skip
-counter is per CPU (was a global atomic).  =kern.callout_nextcache= shows
-=hits= / =scans=; VM: 57.2 M hits, 639 scans.
+Before 223d16b, =callout_next_ticks()= walked all 1024 buckets on every
+idle entry.  In 223d16b, softclock was the only place where callouts went
+onto the wheel.  We cached the earliest deadline per CPU there.  After
+removal, the cached deadline may be early.  The cost is one extra wake
+and a scan.  A change to =kern.callout_deferrable= invalidates the cache.
+We also replaced the global atomic count of skipped deferrable callouts
+with per-CPU counters.
+In the VM we recorded 57.2 M hits and 639 scans via =kern.callout_nextcache=.
 
 ** TSC-low timecounter (090ec16)
 The 32-bit TSC counter wraps in 2.03 s, so =tc_max_windup_ticks()= keeps
@@ -227,3 +228,57 @@ TSC 1.02 W, TSC-low 1.08 W: inside the battery counter's resolution (0.01 Wh
 cpu0 wake/s but no measurable energy: at 98 % PC10 one wake per second is
 below what the battery can show (as with lpsched packing).  Kept anyway
 (free, exact).  Whole machine panel-off on 180: ~1.05 W (174: 1.20 W).
+
+* Filing callouts before tickless idle (X1 Nano, 2026-12-12)
+
+Previously, the CPU had to wake at the next tick just to put new callouts
+on the wheel.  With =kern.callout_idle_file= set to 1 (the default), up to
+eight callouts move from =cc_todo= to the wheel under =cc_lock= before idle.
+We stop at the first callout due by the next tick.  If any work is left
+on =cc_todo=, the CPU takes the next periodic tick.  Callbacks run in
+softclock.  Both paths use =callout_file()= to update the deadline cache.
+
+On amd64 MP, other CPUs can interrupt the proposed sleep if they schedule
+an earlier deadline that the idle CPU must honour.  This applies to both
+settings of =kern.callout_idle_file=.
+
+** Battery measurements on #235
+
+We ran =powermeas 30= after six seconds in each setting.  Each battery
+reading below is the mean of six discharge samples.  Package power is
+from RAPL.  We counted timer interrupts across all eight CPUs with
+=vmstat -ev=.  PL1 was 5 W.
+
+| Workload      | Idle filing | Battery (W) | Package (W) | Timer interrupts |
+|---------------+-------------+-------------+-------------+------------------|
+| Idle          | off         |       1.057 |       0.171 |              369 |
+| Idle          | on          |       1.003 |       0.172 |              261 |
+| Idle          | on          |       1.038 |       0.154 |              274 |
+| Idle          | off         |       1.011 |       0.167 |              366 |
+| 100 ms poller | off         |       1.106 |       0.245 |              974 |
+| 100 ms poller | on          |       1.053 |       0.273 |              573 |
+| 100 ms poller | on          |       1.053 |       0.205 |              567 |
+| 100 ms poller | off         |       1.092 |       0.265 |              938 |
+
+In all four runs of =./poller -p 100 -d 38 -w 60000= we counted 380
+batches and zero misses.  We measured 40% fewer timer interrupts and
+46 mW less battery draw for this workload.  Two runs per setting are too
+few to establish a repeatable saving.  At idle, the difference of 14 mW
+was smaller than the variation between runs.
+
+** Timer checks on #236 (AC)
+
+In #236 we check the cache generation after filing.  Otherwise, a change
+to =kern.callout_deferrable= during insertion could cause us to skip a
+cache update and then use the old deadline.
+
+We ran =sh tests/callout-idle.sh 6 100= and repeated it at 40 ms.
+The counts below cover six seconds per run in off/on/on/off order.
+
+| Period | Timer interrupts   | Batches per run | Misses |
+|--------+--------------------+-----------------+--------|
+| 100 ms | 190, 105, 105, 185 |              60 |      0 |
+|  40 ms | 629, 228, 231, 645 |             150 |      0 |
+
+We also ran both pollers together and toggled =kern.callout_deferrable=
+500 times.  They completed 60 and 150 batches without a miss.
