@@ -43,12 +43,16 @@ We ran three rounds of =userland/epp-ab/epp-ab.sh=. Each burst consisted
 of 25 million xorshift steps. We started a burst every two seconds for
 120 s. Package energy for the bursts includes the idle time between them.
 
-| EPP | Single build | Package, build | Package, 60 bursts | Mean burst time | 95th percentile |
+| EPP | Single build | Package, build | Package, 60 bursts | Mean burst time | Original p95    |
 |-----+--------------+----------------+--------------------+-----------------+-----------------|
 |  32 |          4 s |         ~109 J |             56.2 J |           54 ms |           54 ms |
 | 128 |          4 s |         ~109 J |             56.0 J |           56 ms |           57 ms |
 | 192 |          4 s |           90 J |             50.3 J |           86 ms |          117 ms |
 | 240 |          7 s |           67 J |             52.8 J |          150 ms |          151 ms |
+
+For the original p95 we took the 58th shortest time out of 60. We now
+use the nearest rank, which is 57 for 60 bursts. The table contains the
+original results.
 
 The single build times had one-second resolution. We only tested EPP 32
 in this series. The original six-build table listed it as equal to 128.
