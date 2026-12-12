@@ -162,6 +162,8 @@ static struct pool	rttimer_pool;
 static struct callout	rt_timer_ch; /* callout for rt_timer_timer() */
 static struct workqueue	*rt_timer_wq;
 static struct work	rt_timer_wk;
+/* Under RT_WLOCK: true from the first insertion through the last scan. */
+static bool		rt_timer_active;
 
 static void	rt_timer_init(void);
 static void	rt_timer_queue_remove_all(struct rttimer_queue *);
@@ -1827,7 +1829,6 @@ rt_timer_init(void)
 	    rt_timer_work, NULL, PRI_USER, IPL_SOFTNET, RT_WQ_FLAGS);
 	if (error)
 		panic("%s: workqueue_create failed (%d)\n", __func__, error);
-	callout_reset(&rt_timer_ch, hz, rt_timer_timer, NULL);
 	rt_init_done = 1;
 }
 
@@ -1963,6 +1964,10 @@ rt_timer_add(struct rtentry *rt,
 	LIST_INSERT_HEAD(&rt->rt_timer, r, rtt_link);
 	TAILQ_INSERT_TAIL(&queue->rtq_head, r, rtt_next);
 	r->rtt_queue->rtq_count++;
+	if (!rt_timer_active) {
+		rt_timer_active = true;
+		callout_reset(&rt_timer_ch, hz, rt_timer_timer, NULL);
+	}
 
 	RT_UNLOCK();
 
@@ -1998,9 +2003,16 @@ rt_timer_work(struct work *wk, void *arg)
 				printf("rt_timer_timer: rtq_count reached 0\n");
 		}
 	}
-	RT_UNLOCK();
 
-	callout_reset(&rt_timer_ch, hz, rt_timer_timer, NULL);
+	/* Callbacks can add timers to queues we already visited. */
+	LIST_FOREACH(rtq, &rttimer_queue_head, rtq_link) {
+		if (!TAILQ_EMPTY(&rtq->rtq_head))
+			break;
+	}
+	rt_timer_active = rtq != NULL;
+	if (rt_timer_active)
+		callout_reset(&rt_timer_ch, hz, rt_timer_timer, NULL);
+	RT_UNLOCK();
 }
 
 static void

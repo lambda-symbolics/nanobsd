@@ -426,20 +426,16 @@ callout_destroy(callout_t *cs)
 /*
  * lpsched_coalesce:
  *
- *	Callout coalescing.  While the governor has a slack grid set, delay a
- *	long, non-precise callout so that it expires on a grid boundary that
- *	is common to every CPU: timers then fire in clusters and idle CPUs see
- *	longer uninterrupted gaps (callout_next_ticks() reports the delayed
- *	time, so the tickless idle path skips further too).  Only ever delays,
- *	never fires early.
+ *	Round opted-in deadlines up to the next grid boundary. The extra
+ *	delay must fit in the signed range of relative callout times.
  */
 static inline int
 lpsched_coalesce(const callout_impl_t *c, int to_ticks, int now)
 {
-	int abs, grid, delta;
-	u_int rem;
+	int grid, delta;
+	u_int abs, rem;
 
-	abs = to_ticks + now;
+	abs = (u_int)now + to_ticks;
 	if (__predict_true(lpsched_enabled == 0 || lpsched_coalesce_ms == 0) ||
 	    to_ticks == 0)
 		return abs;
@@ -447,14 +443,6 @@ lpsched_coalesce(const callout_impl_t *c, int to_ticks, int now)
 		lpsched_stat(LPSCHED_ST_COAL_PRECISE);
 		return abs;
 	}
-	/*
-	 * Opt-in.  A duration threshold bounds how much a timeout is stretched
-	 * but says nothing about whether its caller tolerates the delay, and
-	 * callout(9) documents the requested time as the time requested.  Only
-	 * callouts whose owner asked for slack are moved; nothing in the tree
-	 * asks yet, so coalescing is inert until specific housekeeping timers
-	 * are audited and marked.
-	 */
 	if ((c->c_flags & CALLOUT_SLACK) == 0) {
 		lpsched_stat(LPSCHED_ST_COAL_NOSLACK);
 		return abs;
@@ -463,31 +451,17 @@ lpsched_coalesce(const callout_impl_t *c, int to_ticks, int now)
 	if (grid <= 1)
 		return abs;
 
-	/*
-	 * Bounded slack.  Rounding every timeout onto the grid turns a
-	 * one-tick timeout into a grid-length one, and nothing in the tree
-	 * marks CALLOUT_PRECISE, so that would silently change the contract
-	 * for every timeout user in the kernel.  Relax only timers already
-	 * longer than the grid, keeping the added delay under half the
-	 * original request.
-	 */
+	/* Add less than half the requested delay. */
 	if (to_ticks < 2 * grid) {
 		lpsched_stat(LPSCHED_ST_COAL_SHORT);
 		return abs;
 	}
 
-	/*
-	 * Align on the GLOBAL tick epoch, not this CPU's cc_ticks.  Each
-	 * callout_cpu advances its own counter from its own callout_hardclock,
-	 * so rounding local counters to a common multiple lands on different
-	 * instants per CPU and never clusters wakeups across the package --
-	 * which is the whole purpose.  hardclock_ticks is advanced only under
-	 * CPU_IS_PRIMARY, so getticks() is shared by every CPU: derive the
-	 * delay that aligns the shared deadline, then apply it in this CPU's
-	 * own domain.  (Residual per-CPU tick phase is not corrected here.)
-	 */
-	rem = (u_int)(getticks() + to_ticks) % (u_int)grid;
+	/* Use the same epoch on all CPUs even if cc_ticks differs. */
+	rem = ((u_int)getticks() + to_ticks) % (u_int)grid;
 	delta = (rem != 0) ? grid - (int)rem : 0;
+	if (delta > INT_MAX - to_ticks)
+		return abs;
 	if (delta != 0)
 		lpsched_stat(LPSCHED_ST_COAL_APPLIED);
 	return abs + delta;

@@ -662,6 +662,24 @@ lpsched_is_packed(struct cpu_info *ci)
 	return false;
 }
 
+static struct evcnt lpsched_local = EVCNT_INITIALIZER(EVCNT_TYPE_MISC,
+    NULL, "lpsched", "local wakeups");
+EVCNT_ATTACH_STATIC(lpsched_local);
+
+/*
+ * During an interrupt on an idle CPU, run background work here before
+ * waking another CPU. Avoid sharing a core with a busy sibling.
+ */
+static inline bool
+lpsched_wake_local(struct lwp *l, struct cpu_info *ci)
+{
+	const struct schedstate_percpu *spc = &ci->ci_schedstate;
+
+	return l->l_stat == LSSLEEP && (l->l_pflag & LP_INTR) == 0 &&
+	    (spc->spc_flags & SPCF_IDLE) != 0 && spc->spc_count == 0 &&
+	    sched_migratable(l, ci) && !lpsched_is_packed(ci);
+}
+
 /*
  * lpsched: power packing.  For a non-exempt LWP find the cheapest idle CPU
  * to wake: an idle SMT sibling of a busy core first (unless that core runs
@@ -679,6 +697,13 @@ lpsched_pack_pick(struct lwp *l, struct cpu_info *pivot)
 	struct cpu_info *ci, *outer, *first, *best = NULL;
 	struct schedstate_percpu *spc;
 	int cost, bestcost = INT_MAX;
+
+	ci = curcpu();
+	if (lpsched_wake_local(l, ci)) {
+		if (lpsched_stats_enabled)
+			atomic_inc_64(&lpsched_local.ev_count);
+		return ci;
+	}
 
 	first = pivot->ci_package1st;
 	outer = first;
