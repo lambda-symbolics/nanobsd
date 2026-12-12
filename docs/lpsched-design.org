@@ -1,30 +1,36 @@
-#+TITLE: lpsched — a laptop power governor for NetBSD (LISPBSD)
+#+TITLE: lpsched on the X1 Nano
 #+DATE: 2026-09-19
 
-* Why
+* Current behavior
 
-The awake-idle wakeup investigation (2026-09-19) showed the kernel's tickless
-idle path (cidle) works, but never gets a quiet window: userland keeps waking
-cores, and the stock scheduler makes it worse by *spreading* work for
-throughput.  NetBSD's two schedulers (4BSD, M2) share one CPU picker in
-=kern/kern_runq.c= that knows the SMT/core/package topology but has zero
-idle-depth or power awareness, no wakeup coalescing, and no coupling to the
-HWP frequency governor.  Linux fills these gaps with idle-state-aware placement,
-timer slack and schedutil; NetBSD has none of them.
+At boot, =machdep.lpsched.enabled= is zero until =lpschedd= starts.
+For thread packing, both =enabled= and =pack= must be nonzero.
 
-lpsched adds the three missing laptop pieces without rewriting a scheduler.
-Expected: tenths of a watt from packing/coalescing, ~1 W-class from the EPP
-coupling (measured EPP 128->255 = ~1 W on this box), and zero interactive
-regression.  The main value is that these are genuinely missing NetBSD laptop
-capabilities.
+These are the default settings in =userland/lpschedd.c=:
 
-* Design (approved 2026-09-19)
+| profile   | EPP | pack | coalesce |
+|-----------+-----+------+----------|
+| perf      |  32 |    0 |     0 ms |
+| balanced  | 128 |    0 |    20 ms |
+| load      | 192 |    0 |     0 ms |
+| batch     | 224 |    0 |     0 ms |
+| powersave | 240 |    2 |    50 ms |
 
-Three policy-free in-kernel *mechanisms* under =machdep.lpsched.*=, one
-userland *policy daemon*, one *stumpwm hook*.  Master switch
-=machdep.lpsched.enabled=0= gives exact stock behaviour.
+The coalescing interval only applies to callouts marked =CALLOUT_SLACK=.
+None of the callouts in this tree have that flag.
 
-** Mechanism A — idle-aware packing (=kern/kern_runq.c=)
+* Original proposal (2026-09-19)
+
+In September, user processes frequently woke idle cores even with tickless
+idle enabled. Both NetBSD schedulers (4BSD and M2) used the same code in
+=kern/kern_runq.c= to select a CPU. Selection depended on CPU topology
+but did not account for how deeply each CPU was asleep.
+
+We expected to save a few tenths of a watt by grouping work on fewer cores
+and combining timer wakeups. We could not measure a saving from either
+change. We measured about 1 W less power at EPP 255 than at EPP 128.
+
+** Mechanism A: idle-aware packing (=kern/kern_runq.c=)
 - cidle exports a per-CPU idle depth (=lpsched_idle_depth[]=: active /
   shallow MWAIT / tickless-deep MWAIT).
 - =sched_takecpu()=: when =pack>0= and the LWP is *not exempt*,
