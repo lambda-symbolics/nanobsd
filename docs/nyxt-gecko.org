@@ -62,6 +62,18 @@ answers. During the spin the bridge still serves requests from Nyxt, such as
 JavaScript evaluation in the prompt. If Nyxt does not answer within 500 ms,
 the key goes to the page.
 
+The spin also dispatches native events. A key that arrives during the spin
+would therefore act before the key that waits, and fast typing would arrive
+reversed. The bridge holds such keys back and prevents their default action.
+After the wait, it sends the held keys to Nyxt in order. It dispatches each
+key that Nyxt does not consume again with =nsITextInputProcessor=, to the
+element that has the focus at that time.
+
+A plain left press is sent to Nyxt without a wait. Nyxt does not bind it by
+default, and the release of a fast click would otherwise reach the page
+before the press. Presses with modifiers and other buttons wait for Nyxt,
+because Nyxt binds =C-button1= and =button2=.
+
 * Nyxt URL schemes
 
 Nyxt pages use the =nyxt=, =nyxt-resource= and =lisp= schemes. Top-level
@@ -70,14 +82,78 @@ scheme. Pages fetch =lisp= and =nyxt-resource= URLs from content processes.
 A process script registers the same handlers in every content process. Those
 handlers ask the parent process, and the parent process asks Nyxt.
 
+* Screen sharing
+
+The Nyxt autoconfig sets two preferences for the media capture.
+
+- =media.webrtc.capture.allow-pipewire= is false. Otherwise Firefox asks the
+  desktop portal for every share. The Nano has no portal and no PipeWire, so
+  =getDisplayMedia= fails with =NotFoundError=. With the preference off, the
+  wlr-screencopy capturer of our libwebrtc is used.
+- =media.navigator.permission.disabled= is false. The pkgsrc patch to
+  =browser/app/profile/firefox.js= sets it to true in the block for Web MIDI.
+  With that value, every page gets the camera, the microphone and the screen
+  without a prompt.
+
+libwebrtc only treats a session as Wayland if =XDG_SESSION_TYPE= is
+=wayland=. =startmh= sets it.
+
+The Firefox toolbars are hidden, so the permission panel has no anchor.
+Firefox then shows the panel at the top left corner of the window. The panel
+contains the source picker and a live preview.
+
 * uBlock Origin
 
 =distribution/policies.json= of the install directory installs uBlock Origin
-from addons.mozilla.org on the first start. The extension popup is opened in
-a buffer because the toolbar is hidden.
+from addons.mozilla.org on the first start. The toolbar is hidden, so the
+popup of uBlock Origin cannot be opened yet. A Nyxt command that opens the
+popup or the dashboard in a buffer is still missing.
 
 * Profile
 
 Nyxt uses its own Firefox profile in =~/.local/share/nyxt/gecko-profile=. It
 does not share cookies, history or extensions with the normal Firefox. Both
 can run at the same time.
+
+* Build and install
+
+=userland/nyxt/build.sh= builds Nyxt with the Gecko renderer and installs it.
+Run it as root on the laptop.
+
+- The source is the branch =gecko= in =/root/common-lisp/nyxt=. The
+  dependencies come from the ocicl directory of that tree.
+- =CL_SOURCE_REGISTRY= ignores the inherited configuration. The default
+  registry finds older copies of some dependencies in =~/common-lisp=.
+- =clipmake= builds cl-clipboard with GNU make and the Linux rules of its
+  makefile.
+- The executable is =/usr/local/lib/nyxt/nyxt=. =libcl-clipboard.so= is
+  installed next to it. =/usr/local/bin/nyxt= starts it with
+  =LD_LIBRARY_PATH= set to =/usr/pkg/lib=.
+- The script runs =source/renderer/gecko/install.sh=, which makes
+  =/usr/local/lib/nyxt-gecko=.
+
+* environ in saved SBCL images
+
+A saved SBCL image looks up foreign symbols again at startup. SBCL 2.6.9
+searches the reopened shared objects before the runtime, with an exception
+for =environ= on Linux only. On NetBSD, that lookup finds the =environ= of
+libc. Its value is NULL, because the executable holds the =environ= in use.
+=sb-ext:posix-environ= and =sb-ext:run-program= then fault at address 0.
+
+The Nyxt fork repairs the linkage entry of =environ= in an init hook
+(=repair-environ-linkage= in =source/start.lisp=). The real fix belongs in
+=find-dynamic-foreign-symbol-address= of our SBCL fork: the =environ=
+exception must also apply to NetBSD. Every saved SBCL image that loads a
+shared library and starts a process has the same fault.
+
+* Status
+
+2026-12-26: Nyxt runs on Firefox 153 in a headless Mahogany session.
+
+- Pages load, and the status bar, the message bar and the prompt render.
+- =C-l= opens the prompt, typed text arrives in order, and Return loads the
+  URL.
+- Internal Nyxt pages load.
+- uBlock Origin is installed and active in the Nyxt profile.
+- A page can share the screen through the prompt and the picker.
+- SIGTERM quits Nyxt and Firefox.

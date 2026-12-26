@@ -1,0 +1,5 @@
+#!/bin/sh
+# Build the cl-clipboard library on NetBSD with its Linux rules.
+exec gmake UNAME_S=Linux CC=cc \
+  LDFLAGS="-shared -Wl,-R/usr/pkg/lib -Wl,-R/usr/X11R7/lib -L/usr/X11R7/lib" \
+  "$@"
