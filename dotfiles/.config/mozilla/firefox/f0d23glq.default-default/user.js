@@ -41,3 +41,11 @@ user_pref("media.rdd-ffmpeg.enabled", true);
 // honour prefers-reduced-motion change; nothing else is forced.
 // Revert: user.js.bak-20261006.
 user_pref("ui.prefersReducedMotion", 1);
+
+// 2026-12-26: screen sharing through the wlr-screencopy capturer of our
+// libwebrtc. If PipeWire capture is allowed, Firefox uses the desktop portal.
+// The Nano has no portal. The pkgsrc build sets
+// media.navigator.permission.disabled to true. The prompt contains the picker
+// for the screen, so the prompts are on. Revert: user.js.bak-20261226.
+user_pref("media.webrtc.capture.allow-pipewire", false);
+user_pref("media.navigator.permission.disabled", false);
