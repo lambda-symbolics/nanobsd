@@ -1,0 +1,83 @@
+#+TITLE: Nyxt on Gecko
+#+DATE: 2026-12-26
+
+* Goal
+
+Nyxt runs on the Nano with our Firefox build as the renderer. The renderer
+keeps the changes in our libxul: the wlr-screencopy screen sharing, VA-API
+video, the cubeb fix and the socket remote. uBlock Origin works.
+
+* Why Nyxt drives a full Firefox
+
+Mozilla does not maintain an embedding API for Gecko on the desktop. A
+custom application started with =firefox --app= runs on libxul, but it does
+not contain the Firefox browser code. The WebExtension APIs for tabs,
+windows, browser actions and menus are part of that browser code. uBlock
+Origin needs them.
+
+Nyxt therefore drives a full Firefox. The Firefox toolbars are hidden. Each
+Nyxt buffer is a Firefox tab, and each Nyxt window is a Firefox window. The
+status bar, the message bar and the prompt are extra views that the bridge
+adds to the Firefox window.
+
+* Parts
+
+1. The install directory =/usr/local/lib/nyxt-gecko=. It contains a copy of
+   the =firefox= launcher and symbolic links to the rest of
+   =/usr/pkg/lib/firefox=. Firefox finds its files next to the launcher, so
+   this installation shares libxul and omni.ja with the normal Firefox. Only
+   this installation loads the autoconfig file and =distribution/policies.json=.
+2. The bridge. It is privileged JavaScript that autoconfig loads at startup
+   when =NYXT_GECKO_SOCKET= is set. It connects to that Unix socket and
+   carries out the requests of Nyxt. It also reports page events to Nyxt.
+3. The renderer =nyxt/gecko= in the Nyxt fork (branch =gecko= of
+   luciusmagn/nyxt). It starts Firefox, listens on the socket and implements
+   the =ffi-*= generic functions of Nyxt with requests to the bridge.
+
+The bridge and the renderer live in the Nyxt repository, in
+=source/renderer/gecko/= and =source/renderer/gecko.lisp=. The protocol
+between them changes together with both sides.
+
+* Protocol
+
+The connection carries one JSON object per line in both directions.
+
+- A request has an =id= and an =op=. The answer has the same =id= under
+  =reply= and contains =value= or =error=.
+- Both sides send requests. Nyxt asks the bridge to load a URL or to
+  evaluate JavaScript. The bridge asks Nyxt whether a key is bound and asks
+  for the content of Nyxt URL schemes.
+- An event has an =event= name and no =id=. It does not get an answer.
+
+* Keys
+
+Nyxt must see every key before the page. A capture listener for =keydown=
+on the Firefox window runs in the parent process before the event reaches
+the content process. If chrome code calls =preventDefault()=, Gecko stops
+the forwarding to the content process (=WidgetEvent::PreventDefault=
+calls =StopCrossProcessForwarding=).
+
+The listener sends the key to Nyxt and spins the event loop until Nyxt
+answers. During the spin the bridge still serves requests from Nyxt, such as
+JavaScript evaluation in the prompt. If Nyxt does not answer within 500 ms,
+the key goes to the page.
+
+* Nyxt URL schemes
+
+Nyxt pages use the =nyxt=, =nyxt-resource= and =lisp= schemes. Top-level
+loads run in the parent process, which has a protocol handler for each
+scheme. Pages fetch =lisp= and =nyxt-resource= URLs from content processes.
+A process script registers the same handlers in every content process. Those
+handlers ask the parent process, and the parent process asks Nyxt.
+
+* uBlock Origin
+
+=distribution/policies.json= of the install directory installs uBlock Origin
+from addons.mozilla.org on the first start. The extension popup is opened in
+a buffer because the toolbar is hidden.
+
+* Profile
+
+Nyxt uses its own Firefox profile in =~/.local/share/nyxt/gecko-profile=. It
+does not share cookies, history or extensions with the normal Firefox. Both
+can run at the same time.
