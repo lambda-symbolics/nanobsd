@@ -1,8 +1,10 @@
-Nyxt with the Gecko renderer: Nyxt drives our Firefox 153 build.
+Nyxt with the Gecko renderer. In this build, Nyxt drives our Firefox 153.
 
-  build.sh   builds Nyxt from /root/common-lisp/nyxt (branch gecko of
-             luciusmagn/nyxt) and installs it; run as root on the laptop
-  clipmake   builds cl-clipboard with GNU make and its Linux rules
-  nyxt       the launcher installed as /usr/local/bin/nyxt
+- build.sh builds Nyxt from /root/common-lisp/nyxt and installs it. The
+  source is the branch gecko of lambda-symbolics/nyxt. Run the script as
+  root on the laptop.
+- clipmake builds cl-clipboard with GNU make and the Linux rules of the
+  makefile of cl-clipboard.
+- nyxt is the launcher, which is installed as /usr/local/bin/nyxt.
 
-See docs/nyxt-gecko.org for the design and the status.
+The design and the status are described in docs/nyxt-gecko.org.

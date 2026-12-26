@@ -2,9 +2,9 @@
 # Build Nyxt with the Gecko renderer and install it.
 # Run as root on the laptop from this directory.
 #
-# The source is the gecko branch of luciusmagn/nyxt in /root/common-lisp/nyxt.
-# Its dependencies come from the ocicl directory of that tree.
-# The result is:
+# The source is the gecko branch of lambda-symbolics/nyxt in /root/common-lisp/nyxt.
+# The dependencies are loaded from the ocicl directory of that tree.
+# The script installs these files:
 #   /usr/local/lib/nyxt/nyxt               the executable
 #   /usr/local/lib/nyxt/libcl-clipboard.so the clipboard library
 #   /usr/local/bin/nyxt                    the launcher
@@ -21,7 +21,8 @@ export NASDF_USE_LOGICAL_PATHS=true
 export LD_LIBRARY_PATH=/usr/pkg/lib:/usr/local/lib
 export LIBRARY_PATH=/usr/pkg/lib
 export C_INCLUDE_PATH=/usr/pkg/include:/usr/X11R7/include
-# The default source registry finds older copies of some dependencies.
+# Without this setting, ASDF loads older copies of some dependencies from
+# ~/common-lisp.
 export CL_SOURCE_REGISTRY="(:source-registry :ignore-inherited-configuration)"
 # cl-clipboard has a GNU makefile.
 export MAKE="$here/clipmake"

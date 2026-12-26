@@ -4,99 +4,105 @@
 * Goal
 
 Nyxt runs on the Nano with our Firefox build as the renderer. The renderer
-keeps the changes in our libxul: the wlr-screencopy screen sharing, VA-API
-video, the cubeb fix and the socket remote. uBlock Origin works.
+uses the changes in our libxul: the wlr-screencopy screen sharing, VA-API
+video, the cubeb fix and the socket remote. uBlock Origin is enabled by
+default.
 
 * Why Nyxt drives a full Firefox
 
-Mozilla does not maintain an embedding API for Gecko on the desktop. A
-custom application started with =firefox --app= runs on libxul, but it does
+Mozilla does not maintain an embedding API for Gecko on the desktop. Custom
+applications started with =firefox --app= run on libxul. However, they do
 not contain the Firefox browser code. The WebExtension APIs for tabs,
 windows, browser actions and menus are part of that browser code. uBlock
-Origin needs them.
+Origin needs these APIs.
 
 Nyxt therefore drives a full Firefox. The Firefox toolbars are hidden. Each
 Nyxt buffer is a Firefox tab, and each Nyxt window is a Firefox window. The
-status bar, the message bar and the prompt are extra views that the bridge
-adds to the Firefox window.
+status bar, the message bar and the prompt are extra views in the Firefox
+window. These views are added by the bridge.
 
 * Parts
 
 1. The install directory =/usr/local/lib/nyxt-gecko=. It contains a copy of
    the =firefox= launcher and symbolic links to the rest of
-   =/usr/pkg/lib/firefox=. Firefox finds its files next to the launcher, so
-   this installation shares libxul and omni.ja with the normal Firefox. Only
-   this installation loads the autoconfig file and =distribution/policies.json=.
-2. The bridge. It is privileged JavaScript that autoconfig loads at startup
-   when =NYXT_GECKO_SOCKET= is set. It connects to that Unix socket and
-   carries out the requests of Nyxt. It also reports page events to Nyxt.
-3. The renderer =nyxt/gecko= in the Nyxt fork (branch =gecko= of
-   luciusmagn/nyxt). It starts Firefox, listens on the socket and implements
-   the =ffi-*= generic functions of Nyxt with requests to the bridge.
+   =/usr/pkg/lib/firefox=. Firefox loads libxul and omni.ja from the
+   directory of the launcher. This installation therefore uses the same
+   libxul and omni.ja as the normal Firefox. Only this installation loads the
+   autoconfig file and =distribution/policies.json=.
+2. The bridge. It is privileged JavaScript, which is loaded by autoconfig at
+   startup if =NYXT_GECKO_SOCKET= is set. The bridge connects to that Unix
+   socket and runs the requests of Nyxt. It also sends page events to Nyxt.
+3. The renderer =nyxt/gecko= in the Nyxt fork, on the branch =gecko= of
+   lambda-symbolics/nyxt. The renderer starts Firefox and listens on the
+   socket. It implements the =ffi-*= generic functions of Nyxt with requests
+   to the bridge.
 
-The bridge and the renderer live in the Nyxt repository, in
-=source/renderer/gecko/= and =source/renderer/gecko.lisp=. The protocol
-between them changes together with both sides.
+The bridge and the renderer are in the Nyxt repository, in
+=source/renderer/gecko/= and =source/renderer/gecko.lisp=. A change to the
+protocol needs a change on both sides.
 
 * Protocol
 
-The connection carries one JSON object per line in both directions.
+The connection transfers one JSON object per line in both directions.
 
-- A request has an =id= and an =op=. The answer has the same =id= under
-  =reply= and contains =value= or =error=.
-- Both sides send requests. Nyxt asks the bridge to load a URL or to
-  evaluate JavaScript. The bridge asks Nyxt whether a key is bound and asks
-  for the content of Nyxt URL schemes.
-- An event has an =event= name and no =id=. It does not get an answer.
+- Requests contain an =id= and an =op=. The answer contains the same =id=
+  under =reply=, and it contains =value= or =error=.
+- Both sides send requests. Nyxt sends requests to load URLs and to evaluate
+  JavaScript. The bridge sends requests to learn whether a key is bound and
+  to get the content of Nyxt URL schemes.
+- Events contain an =event= name and no =id=. Events do not get an answer.
 
 * Keys
 
-Nyxt must see every key before the page. A capture listener for =keydown=
-on the Firefox window runs in the parent process before the event reaches
+Nyxt must get every key before the page. A capture listener for =keydown=
+on the Firefox window runs in the parent process, before the event reaches
 the content process. If chrome code calls =preventDefault()=, Gecko stops
-the forwarding to the content process (=WidgetEvent::PreventDefault=
-calls =StopCrossProcessForwarding=).
+the forwarding to the content process (=WidgetEvent::PreventDefault= calls
+=StopCrossProcessForwarding=).
 
-The listener sends the key to Nyxt and spins the event loop until Nyxt
-answers. During the spin the bridge still serves requests from Nyxt, such as
-JavaScript evaluation in the prompt. If Nyxt does not answer within 500 ms,
-the key goes to the page.
+The listener sends the key to Nyxt and spins the event loop until the answer
+of Nyxt arrives. During the spin, the bridge also runs the requests of Nyxt,
+such as JavaScript evaluation in the prompt. If Nyxt does not answer within
+500 ms, the key goes to the page.
 
 The spin also dispatches native events. A key that arrives during the spin
-would therefore act before the key that waits, and fast typing would arrive
-reversed. The bridge holds such keys back and prevents their default action.
-After the wait, it sends the held keys to Nyxt in order. It dispatches each
-key that Nyxt does not consume again with =nsITextInputProcessor=, to the
-element that has the focus at that time.
+would therefore act before the key that waits. As a result, fast typing
+would arrive reversed. The bridge keeps such keys back and prevents their
+default action. After the wait, the bridge sends the kept keys to Nyxt in
+order. It dispatches the keys that Nyxt does not consume again with
+=nsITextInputProcessor=. They go to the element that has the focus at that
+time.
 
-A plain left press is sent to Nyxt without a wait. Nyxt does not bind it by
-default, and the release of a fast click would otherwise reach the page
-before the press. Presses with modifiers and other buttons wait for Nyxt,
-because Nyxt binds =C-button1= and =button2=.
+Plain left presses are sent to Nyxt without a wait. Nyxt does not bind them
+by default. With a wait, the release of a fast click would reach the page
+before the press. Presses with modifiers and presses of other buttons wait
+for Nyxt, because Nyxt binds =C-button1= and =button2=.
 
 * Nyxt URL schemes
 
 Nyxt pages use the =nyxt=, =nyxt-resource= and =lisp= schemes. Top-level
 loads run in the parent process, which has a protocol handler for each
 scheme. Pages fetch =lisp= and =nyxt-resource= URLs from content processes.
-A process script registers the same handlers in every content process. Those
-handlers ask the parent process, and the parent process asks Nyxt.
+A process script registers the same handlers in every content process. These
+handlers send the request to the parent process, and the parent process
+sends it to Nyxt.
 
 * Screen sharing
 
-The Nyxt autoconfig sets two preferences for the media capture.
+The Nyxt autoconfig sets two preferences for media capture.
 
-- =media.webrtc.capture.allow-pipewire= is false. Otherwise Firefox asks the
-  desktop portal for every share. The Nano has no portal and no PipeWire, so
-  =getDisplayMedia= fails with =NotFoundError=. With the preference off, the
-  wlr-screencopy capturer of our libwebrtc is used.
+- =media.webrtc.capture.allow-pipewire= is false. With the default value
+  true, Firefox uses the desktop portal for every share. The Nano has no
+  portal and no PipeWire, so =getDisplayMedia= fails with =NotFoundError=.
+  With the value false, the wlr-screencopy capturer of our libwebrtc is
+  used.
 - =media.navigator.permission.disabled= is false. The pkgsrc patch to
   =browser/app/profile/firefox.js= sets it to true in the block for Web MIDI.
-  With that value, every page gets the camera, the microphone and the screen
-  without a prompt.
+  With the value true, all pages get the camera, the microphone and the
+  screen without a prompt.
 
-libwebrtc only treats a session as Wayland if =XDG_SESSION_TYPE= is
-=wayland=. =startmh= sets it.
+libwebrtc only treats a session as a Wayland session if =XDG_SESSION_TYPE=
+is =wayland=. This variable is set by =startmh=.
 
 The Firefox toolbars are hidden, so the permission panel has no anchor.
 Firefox then shows the panel at the top left corner of the window. The panel
@@ -105,15 +111,15 @@ contains the source picker and a live preview.
 * uBlock Origin
 
 =distribution/policies.json= of the install directory installs uBlock Origin
-from addons.mozilla.org on the first start. The toolbar is hidden, so the
-popup of uBlock Origin cannot be opened yet. A Nyxt command that opens the
-popup or the dashboard in a buffer is still missing.
+from addons.mozilla.org on the first start. The extension is enabled by
+default.
 
 * Profile
 
-Nyxt uses its own Firefox profile in =~/.local/share/nyxt/gecko-profile=. It
-does not share cookies, history or extensions with the normal Firefox. Both
-can run at the same time.
+Nyxt uses a separate Firefox profile in =~/.local/share/nyxt/gecko-profile=.
+The cookies, the history and the extensions of this profile are separate
+from those of the normal Firefox. Nyxt and the normal Firefox can run at the
+same time.
 
 * Build and install
 
@@ -121,39 +127,40 @@ can run at the same time.
 Run it as root on the laptop.
 
 - The source is the branch =gecko= in =/root/common-lisp/nyxt=. The
-  dependencies come from the ocicl directory of that tree.
-- =CL_SOURCE_REGISTRY= ignores the inherited configuration. The default
-  registry finds older copies of some dependencies in =~/common-lisp=.
-- =clipmake= builds cl-clipboard with GNU make and the Linux rules of its
-  makefile.
+  dependencies are loaded from the ocicl directory of that tree.
+- =CL_SOURCE_REGISTRY= ignores the inherited configuration. Otherwise, ASDF
+  loads older copies of some dependencies from =~/common-lisp=.
+- =clipmake= builds cl-clipboard with GNU make and the Linux rules of the
+  makefile of cl-clipboard.
 - The executable is =/usr/local/lib/nyxt/nyxt=. =libcl-clipboard.so= is
-  installed next to it. =/usr/local/bin/nyxt= starts it with
-  =LD_LIBRARY_PATH= set to =/usr/pkg/lib=.
-- The script runs =source/renderer/gecko/install.sh=, which makes
+  installed in the same directory. =/usr/local/bin/nyxt= starts the
+  executable with =LD_LIBRARY_PATH= set to =/usr/pkg/lib=.
+- The script runs =source/renderer/gecko/install.sh=, which creates
   =/usr/local/lib/nyxt-gecko=.
 
 * environ in saved SBCL images
 
-A saved SBCL image looks up foreign symbols again at startup. SBCL 2.6.9
-searches the reopened shared objects before the runtime, with an exception
-for =environ= on Linux only. On NetBSD, that lookup finds the =environ= of
-libc. Its value is NULL, because the executable holds the =environ= in use.
-=sb-ext:posix-environ= and =sb-ext:run-program= then fault at address 0.
+Saved SBCL images look up all foreign symbols again at startup. SBCL 2.6.9
+searches the reopened shared objects before the runtime. Only on Linux, an
+exception for =environ= exists. On NetBSD, the lookup finds the =environ=
+variable of libc. The value of that variable is NULL, because the
+executable contains the =environ= variable in use. =sb-ext:posix-environ=
+and =sb-ext:run-program= then fault at address 0.
 
-The Nyxt fork repairs the linkage entry of =environ= in an init hook
+In the Nyxt fork, the linkage entry of =environ= is repaired by an init hook
 (=repair-environ-linkage= in =source/start.lisp=). The real fix belongs in
-=find-dynamic-foreign-symbol-address= of our SBCL fork: the =environ=
-exception must also apply to NetBSD. Every saved SBCL image that loads a
-shared library and starts a process has the same fault.
+=find-dynamic-foreign-symbol-address= of our SBCL fork: the exception for
+=environ= must also apply to NetBSD. All saved SBCL images that load a
+shared library and start a process have the same fault.
 
 * Status
 
 2026-12-26: Nyxt runs on Firefox 153 in a headless Mahogany session.
 
-- Pages load, and the status bar, the message bar and the prompt render.
-- =C-l= opens the prompt, typed text arrives in order, and Return loads the
+- Pages load. The status bar, the message bar and the prompt are rendered.
+- =C-l= opens the prompt. Typed text arrives in order, and Return loads the
   URL.
 - Internal Nyxt pages load.
-- uBlock Origin is installed and active in the Nyxt profile.
-- A page can share the screen through the prompt and the picker.
+- uBlock Origin is installed and enabled in the Nyxt profile.
+- Pages can share the screen through the permission panel and the picker.
 - SIGTERM quits Nyxt and Firefox.
