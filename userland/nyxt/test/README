@@ -15,3 +15,7 @@ on the laptop and run the scripts as root from there.
   test opens Execute command and Open URL. It reports how many rows each
   prompt shows and where the last row ends, so a gap below the rows is seen.
   It also types a query into Open URL and reports the search suggestions.
+- run-clip-test.sh starts Nyxt from the source with clip-test.lisp. The test
+  copies text from Nyxt and from wl-copy and checks that each side sees the
+  copy of the other. It also checks that an image on the clipboard gives no
+  text to Nyxt.
