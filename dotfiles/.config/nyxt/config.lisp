@@ -64,10 +64,11 @@
                          (make-instance 'wikipedia-search-engine)))))
 
 ;;; The status bar does not show the buttons that go back, go forward, reload
-;;; and execute a command.
+;;; and execute a command. The URL field takes a third of the width.
 
 (define-configuration status-buffer
-  ((show-buttons-p nil)))
+  ((show-buttons-p nil)
+   (url-width 1/3)))
 
 ;;; Prompts are as high as 12 suggestion rows.
 

@@ -153,6 +153,8 @@ rows.
 The status bar of the LispBSD config does not show the buttons that go back, go
 forward, reload and execute a command. The option =show-buttons-p= of
 =status-buffer= controls them.
+The URL field takes a third of the width. The option =url-width= of
+=status-buffer= sets that fraction.
 
 * Search
 
