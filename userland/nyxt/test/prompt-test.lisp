@@ -101,6 +101,17 @@
   (sleep 3)
   (gap "set-url")
   (shot "prompt3")
+  (report "default search engine: ~a" (nyxt::name (nyxt::default-search-engine *browser*)))
+  (mhcu "type" "common lisp")
+  (sleep 4)
+  (let* ((prompt (first (nyxt::active-prompt-buffers (current-window))))
+         (source (and prompt (find 'nyxt::url-or-query-source
+                                   (prompter:sources prompt) :key #'type-of))))
+    (report "search suggestions: ~a"
+            (and source (mapcar (lambda (suggestion)
+                                  (render-url (url (prompter:value suggestion))))
+                                (prompter:suggestions source)))))
+  (shot "prompt4")
   (mhcu "key" "Escape")
   (sleep 1))
 

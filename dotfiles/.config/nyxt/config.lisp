@@ -57,7 +57,17 @@
   "The theme of Nyxt on LispBSD.")
 
 (define-configuration browser
-  ((theme *lispbsd-theme*)))
+  ((theme *lispbsd-theme*)
+   ;; The first search engine is the default.
+   (search-engines (list (make-instance 'kagi-search-engine)
+                         (make-instance 'ddg-search-engine)
+                         (make-instance 'wikipedia-search-engine)))))
+
+;;; The status bar does not show the buttons that go back, go forward, reload
+;;; and execute a command.
+
+(define-configuration status-buffer
+  ((show-buttons-p nil)))
 
 ;;; Prompts are as high as 12 suggestion rows.
 

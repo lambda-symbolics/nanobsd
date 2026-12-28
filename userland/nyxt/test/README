@@ -14,3 +14,4 @@ on the laptop and run the scripts as root from there.
 - run-prompt-test.sh starts Nyxt from the source with prompt-test.lisp. The
   test opens Execute command and Open URL. It reports how many rows each
   prompt shows and where the last row ends, so a gap below the rows is seen.
+  It also types a query into Open URL and reports the search suggestions.

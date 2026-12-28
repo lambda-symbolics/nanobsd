@@ -150,6 +150,19 @@ The height of prompts can also be a number of rows: =(:rows 12)= makes a
 prompt as high as 12 rows and the parts above them. The LispBSD config uses 12
 rows.
 
+The status bar of the LispBSD config does not show the buttons that go back, go
+forward, reload and execute a command. The option =show-buttons-p= of
+=status-buffer= controls them.
+
+* Search
+
+Kagi is the default search engine. The fork adds the class
+=kagi-search-engine=. Kagi only shows results after a login in Firefox.
+However, the search suggestions come from =https://kagi.com/api/autosuggest=,
+which does not need a login. Nyxt fetches the suggestions itself, so they do not
+use the cookies of Firefox. DuckDuckGo and Wikipedia remain available through
+the shortcuts =ddg= and =wiki=.
+
 The text colors in the status and prompt buffers match the background that the
 text is on. Text on a transparent background uses =on-background-color=. The
 selected tab is a mix of =secondary-color= and =background-color=, and its text
