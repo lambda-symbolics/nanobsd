@@ -146,6 +146,9 @@ The theme of Nyxt also applies to Firefox. The Nyxt fork adds these slots to
 
 Prompts show as many rows as fit in their height. Upstream Nyxt showed 8 rows
 in each source. That left a gap below the rows if the rows were smaller.
+The height of prompts can also be a number of rows: =(:rows 12)= makes a
+prompt as high as 12 rows and the parts above them. The LispBSD config uses 12
+rows.
 
 The text colors in the status and prompt buffers match the background that the
 text is on. Text on a transparent background uses =on-background-color=. The
@@ -225,6 +228,11 @@ Run it as root on the laptop.
   executable with =LD_LIBRARY_PATH= set to =/usr/pkg/lib=.
 - The script runs =source/renderer/gecko/install.sh=, which creates
   =/usr/local/lib/nyxt-gecko=.
+
+=install.sh= copies a changed launcher to a new file and renames it over the
+old one. Before this change, the copy failed while Nyxt ran, and the script
+stopped after it had removed the links to =libxul.so= and =omni.ja=. The next
+start of Nyxt then failed.
 
 * environ in saved SBCL images
 

@@ -58,3 +58,8 @@
 
 (define-configuration browser
   ((theme *lispbsd-theme*)))
+
+;;; Prompts are as high as 12 suggestion rows.
+
+(define-configuration prompt-buffer
+  ((height '(:rows 12))))
