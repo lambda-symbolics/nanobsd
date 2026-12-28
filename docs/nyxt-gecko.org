@@ -144,6 +144,9 @@ The theme of Nyxt also applies to Firefox. The Nyxt fork adds these slots to
   pixels high instead of 28. The sizes go through =theme:ui-length=. Small
   glyphs, such as the close button of tabs, keep their size.
 
+Prompts show as many rows as fit in their height. Upstream Nyxt showed 8 rows
+in each source. That left a gap below the rows if the rows were smaller.
+
 The text colors in the status and prompt buffers match the background that the
 text is on. Text on a transparent background uses =on-background-color=. The
 selected tab is a mix of =secondary-color= and =background-color=, and its text

@@ -11,3 +11,6 @@ on the laptop and run the scripts as root from there.
   in the status, message and prompt buffers, with contrast.js. It also
   measures the time that Nyxt takes for each key. input.html is the page used
   to type. The test reads the configuration from /var/tmp/nyxt-config.lisp.
+- run-prompt-test.sh starts Nyxt from the source with prompt-test.lisp. The
+  test opens Execute command and Open URL. It reports how many rows each
+  prompt shows and where the last row ends, so a gap below the rows is seen.
