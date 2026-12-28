@@ -121,6 +121,48 @@ The cookies, the history and the extensions of this profile are separate
 from those of the normal Firefox. Nyxt and the normal Firefox can run at the
 same time.
 
+The preferences are shared. The launcher =/usr/local/bin/nyxt= links
+=user.js= of the Nyxt profile to =user.js= of the daily Firefox profile. The
+Nyxt profile then has the same VA-API, process, timer and telemetry settings.
+A change to the daily =user.js= takes effect in Nyxt at the next start.
+
+* Theme
+
+The theme of Nyxt also applies to Firefox. The Nyxt fork adds these slots to
+=theme:theme=:
+
+- =ui-font-size=, =small-font-size=, =body-font-size=, =heading-font-size= and
+  =title-font-size= are the font sizes of the interface and of Nyxt pages.
+- =rounded-corners-p= is NIL for square corners. All corner radii of Nyxt go
+  through =theme:corner-radius=.
+
+Nyxt passes the theme to Firefox in the environment variable
+=NYXT_GECKO_THEME=. The bridge then sets these parts of Firefox:
+
+- The pages get the dark or the light color scheme of the theme
+  (=layout.css.prefers-color-scheme.content-override=). Sites that have a dark
+  design show it.
+- The menus, the permission panels, the select dropdowns and the tooltips
+  get the colors, the font and the corners of the theme. The colors are set
+  through the design tokens of Firefox in =nyxt-window.css= and through the
+  system color prefs =ui.*=. The font is set through the system font prefs
+  =ui.font.*=.
+- The status, message and prompt views are transparent. The theme background
+  is painted behind them. Before this change, the message buffer was white in
+  all themes.
+
+The system font of menus is used by pages as =system-ui=. Therefore it is not
+changed, and the menus get the theme font from =nyxt-window.css=.
+
+The values in the profile take precedence over these defaults, because the
+bridge only sets the default branch of the prefs.
+
+The LispBSD theme is in =dotfiles/.config/nyxt/config.lisp=: a black
+background, white text, accents in the green of the Common Lisp logo
+(=#3FB68B=), square corners, and ProFontExtended at 9pt like Alacritty.
+=config.lisp= is loaded after =auto-config.5.lisp=, so a theme chosen in the
+Settings page of Nyxt does not apply while =config.lisp= sets one.
+
 * Build and install
 
 =userland/nyxt/build.sh= builds Nyxt with the Gecko renderer and installs it.
@@ -164,3 +206,7 @@ shared library and start a process have the same fault.
 - uBlock Origin is installed and enabled in the Nyxt profile.
 - Pages can share the screen through the permission panel and the picker.
 - SIGTERM quits Nyxt and Firefox.
+
+2026-12-28: The theme applies to Firefox. A headless test with the LispBSD
+theme showed a black message buffer, dark pages, and themed menus, select
+dropdowns, tooltips and permission panels.

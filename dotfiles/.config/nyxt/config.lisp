@@ -1,0 +1,55 @@
+;;;; The configuration of Nyxt on LispBSD.
+
+(in-package #:nyxt-user)
+
+;;; The theme has a black background, white text and green accents. The green
+;;; is the green of the Common Lisp logo. The font is the font of Alacritty.
+
+(defvar *lispbsd-theme*
+  (make-instance 'theme:theme
+                 :background-color- "#000000"
+                 :background-color "#000000"
+                 :background-color+ "#000000"
+                 :on-background-color "#FFFFFF"
+                 :surface-color "#000000"
+                 :primary-color- "#3FB68B"
+                 :primary-color "#3FB68B"
+                 :primary-color+ "#3FB68B"
+                 :on-primary-color "#000000"
+                 :secondary-color- "#3FB68B"
+                 :secondary-color "#3FB68B"
+                 :secondary-color+ "#3FB68B"
+                 :on-secondary-color "#000000"
+                 :action-color- "#3FB68B"
+                 :action-color "#3FB68B"
+                 :action-color+ "#3FB68B"
+                 :on-action-color "#000000"
+                 :highlight-color- "#3FB68B"
+                 :highlight-color "#3FB68B"
+                 :highlight-color+ "#3FB68B"
+                 :on-highlight-color "#000000"
+                 :success-color- "#3FB68B"
+                 :success-color "#3FB68B"
+                 :success-color+ "#3FB68B"
+                 :on-success-color "#000000"
+                 :warning-color- "#D2232E"
+                 :warning-color "#D2232E"
+                 :warning-color+ "#D2232E"
+                 :on-warning-color "#FFFFFF"
+                 :heading-color "#3FB68B"
+                 :logo-color "#3FB68B"
+                 :on-logo-color "#000000"
+                 :button-color "#000000"
+                 :button-color- "#000000"
+                 :font-family "ProFontExtended"
+                 :monospace-font-family "ProFontExtended"
+                 :ui-font-size "9pt"
+                 :small-font-size "9pt"
+                 :body-font-size "9pt"
+                 :heading-font-size "9pt"
+                 :title-font-size "9pt"
+                 :rounded-corners-p nil)
+  "The theme of Nyxt on LispBSD.")
+
+(define-configuration browser
+  ((theme *lispbsd-theme*)))
