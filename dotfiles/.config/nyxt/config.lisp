@@ -4,7 +4,8 @@
 
 ;;; The theme has a black background, white text and green accents. The green
 ;;; is the green of the Common Lisp logo. The URL field is black on white. The
-;;; font is the font of Alacritty.
+;;; font is the font of Alacritty. The status and prompt buffers use 60% of the
+;;; default spacing.
 
 (defvar *lispbsd-theme*
   (make-instance 'theme:theme
@@ -51,7 +52,8 @@
                  :body-font-size "9pt"
                  :heading-font-size "9pt"
                  :title-font-size "9pt"
-                 :rounded-corners-p nil)
+                 :rounded-corners-p nil
+                 :ui-spacing-scale 0.6)
   "The theme of Nyxt on LispBSD.")
 
 (define-configuration browser

@@ -138,6 +138,11 @@ The theme of Nyxt also applies to Firefox. The Nyxt fork adds these slots to
 - =url-field-color= and =on-url-field-color= are the colors of the URL field
   in the status buffer. They default to =background-color+= and
   =on-background-color=.
+- =ui-spacing-scale= is the factor applied to the paddings, the gaps and the
+  heights in the status and prompt buffers. It is 1 by default. The LispBSD
+  theme uses 0.6, which makes the rows of the prompt and the status bar 17
+  pixels high instead of 28. The sizes go through =theme:ui-length=. Small
+  glyphs, such as the close button of tabs, keep their size.
 
 The text colors in the status and prompt buffers match the background that the
 text is on. Text on a transparent background uses =on-background-color=. The
