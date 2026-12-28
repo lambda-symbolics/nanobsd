@@ -3,7 +3,8 @@
 (in-package #:nyxt-user)
 
 ;;; The theme has a black background, white text and green accents. The green
-;;; is the green of the Common Lisp logo. The font is the font of Alacritty.
+;;; is the green of the Common Lisp logo. The URL field is black on white. The
+;;; font is the font of Alacritty.
 
 (defvar *lispbsd-theme*
   (make-instance 'theme:theme
@@ -12,6 +13,8 @@
                  :background-color+ "#000000"
                  :on-background-color "#FFFFFF"
                  :surface-color "#000000"
+                 :url-field-color "#FFFFFF"
+                 :on-url-field-color "#000000"
                  :primary-color- "#3FB68B"
                  :primary-color "#3FB68B"
                  :primary-color+ "#3FB68B"

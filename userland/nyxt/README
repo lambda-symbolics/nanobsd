@@ -6,5 +6,6 @@ Nyxt with the Gecko renderer. In this build, Nyxt drives our Firefox 153.
 - clipmake builds cl-clipboard with GNU make and the Linux rules of the
   makefile of cl-clipboard.
 - nyxt is the launcher, which is installed as /usr/local/bin/nyxt.
+- test contains the power probe and the contrast test. See test/README.
 
 The design and the status are described in docs/nyxt-gecko.org.

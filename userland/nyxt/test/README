@@ -1,0 +1,13 @@
+Tests of Nyxt on the Gecko renderer. All tests run under a headless Mahogany,
+so the desktop of the user is not touched. Copy the files to /var/tmp/ngtest
+on the laptop and run the scripts as root from there.
+
+- idle-probe.sh measures the system calls per second of every process and
+  thread of Nyxt or of plain Firefox while a page is idle. Run it as
+  "idle-probe.sh nyxt" or as "idle-probe.sh firefox". Set WAIT to 240 to skip
+  the first download of Remote Settings data into a new profile.
+- run-contrast-test.sh starts Nyxt from the source with contrast-test.lisp.
+  The test checks the contrast of the text and the icons in all Nyxt pages and
+  in the status, message and prompt buffers, with contrast.js. It also
+  measures the time that Nyxt takes for each key. input.html is the page used
+  to type. The test reads the configuration from /var/tmp/nyxt-config.lisp.
