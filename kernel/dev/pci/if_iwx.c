@@ -6986,6 +6986,26 @@ iwx_uapsd_usable(struct iwx_softc *sc, struct ieee80211_node *ni)
 	    (sc->sc_capaflags & IWX_UCODE_TLV_FLAGS_UAPSD_SUPPORT);
 }
 
+/*
+ * LISPBSD: hw.iwx.sleep.  While it is 1, an associated interface in power
+ * save uses the settings that Linux gives a suspended system with WoWLAN:
+ * 10 ms data timeouts and low-power receive.  The radio also skips beacons,
+ * so that it wakes about every IWX_SLEEP_LISTEN_TU, except on a radar
+ * channel, where the AP announces a channel switch in its beacons.
+ */
+static int iwx_sleep = 0;
+
+#define IWX_SLEEP_DATA_TIMEOUT	(10 * 1000)	/* microseconds */
+#define IWX_SLEEP_LISTEN_TU	900
+
+/* Is the channel in the 5 GHz bands that need radar detection? */
+static int
+iwx_radar_channel(const struct ieee80211_channel *c)
+{
+	return c != NULL && c != IEEE80211_CHAN_ANYC &&
+	    c->ic_freq >= 5250 && c->ic_freq <= 5730;
+}
+
 static int
 iwx_set_pslevel(struct iwx_softc *sc, int dtim, int level, int async)
 {
@@ -7064,6 +7084,21 @@ iwx_set_pslevel(struct iwx_softc *sc, int dtim, int level, int async)
 		if (skip_dtim != 0) {
 			mcmd.flags |= htole16(IWX_POWER_FLAGS_SKIP_OVER_DTIM_MSK);
 			mcmd.skip_dtim_periods = skip_dtim + 1;
+		}
+		if (iwx_sleep) {
+			mcmd.rx_data_timeout = htole32(IWX_SLEEP_DATA_TIMEOUT);
+			mcmd.tx_data_timeout = htole32(IWX_SLEEP_DATA_TIMEOUT);
+			mcmd.flags |= htole16(IWX_POWER_FLAGS_LPRX_ENA_MSK);
+			mcmd.lprx_rssi_threshold =
+			    IWX_POWER_LPRX_RSSI_THRESHOLD;
+			if (dtim_period < 10 &&
+			    !iwx_radar_channel(ni->ni_chan)) {
+				mcmd.flags |= htole16(
+				    IWX_POWER_FLAGS_SKIP_OVER_DTIM_MSK);
+				mcmd.skip_dtim_periods = MIN(10, MAX(1,
+				    IWX_SLEEP_LISTEN_TU /
+				    MAX(1, dtim_period * ni->ni_intval)));
+			}
 		}
 	}
 
@@ -10078,28 +10113,84 @@ err:
 	return err;
 }
 
-/* Allow multicast from our BSSID. */
+/*
+ * LISPBSD: let the firmware pass only the multicast groups that the
+ * interface has joined.  The driver used to pass all multicast, so every
+ * mDNS, SSDP or other multicast frame on the network interrupted the host,
+ * also during an s2idle hold that keeps Wi-Fi associated.  Linux programs
+ * the same list.  All multicast passes if the interface is in ALLMULTI or
+ * promiscuous mode, if a group is a range, if there are more groups than the
+ * firmware takes, or if hw.iwx.mcast_filter is 0.  Broadcast always passes.
+ */
+static int iwx_mcast_filter = 1;
+
+/* The most groups sent to the firmware; more pass all multicast. */
+#define IWX_MCAST_MAX_ADDRS	32
+
 static int
 iwx_allow_mcast(struct iwx_softc *sc)
 {
 	struct ieee80211com *ic = &sc->sc_ic;
+	struct ifnet *ifp = IC2IFP(ic);
+	struct ethercom *ec = &sc->sc_ec;
 	struct iwx_node *in = (void *)ic->ic_bss;
 	struct iwx_mcast_filter_cmd *cmd;
+	struct ether_multistep step;
+	struct ether_multi *enm;
+	uint8_t addrs[IWX_MCAST_MAX_ADDRS][ETHER_ADDR_LEN];
 	size_t size;
-	int err;
+	int count, err, pass_all;
 
-	size = roundup(sizeof(*cmd), 4);
+	count = 0;
+	pass_all = !iwx_mcast_filter ||
+	    (ifp->if_flags & (IFF_ALLMULTI | IFF_PROMISC)) != 0;
+	if (!pass_all) {
+		ETHER_LOCK(ec);
+		ETHER_FIRST_MULTI(step, ec, enm);
+		while (enm != NULL) {
+			if (count == IWX_MCAST_MAX_ADDRS ||
+			    memcmp(enm->enm_addrlo, enm->enm_addrhi,
+			    ETHER_ADDR_LEN) != 0) {
+				pass_all = 1;
+				break;
+			}
+			memcpy(addrs[count++], enm->enm_addrlo,
+			    ETHER_ADDR_LEN);
+			ETHER_NEXT_MULTI(step, enm);
+		}
+		ETHER_UNLOCK(ec);
+	}
+	if (pass_all)
+		count = 0;
+	sc->sc_mcast_count = count;
+	sc->sc_mcast_pass_all = pass_all;
+
+	/* The address list is padded to a multiple of four bytes. */
+	size = roundup(sizeof(*cmd) + count * ETHER_ADDR_LEN, 4);
 	cmd = kmem_intr_zalloc(size, KM_NOSLEEP);
 	if (cmd == NULL)
 		return ENOMEM;
 	cmd->filter_own = 1;
 	cmd->port_id = 0;
-	cmd->count = 0;
-	cmd->pass_all = 1;
+	cmd->count = count;
+	cmd->pass_all = pass_all;
 	IEEE80211_ADDR_COPY(cmd->bssid, in->in_macaddr);
+	if (count > 0)
+		memcpy(cmd->addr_list, addrs, count * ETHER_ADDR_LEN);
 
 	err = iwx_send_cmd_pdu(sc, IWX_MCAST_FILTER_CMD,
 	    0, size, cmd);
+	if (err != 0 && !pass_all) {
+		/* Pass all multicast if the firmware refuses the list. */
+		printf("%s: multicast filter of %d groups refused (error %d)\n",
+		    DEVNAME(sc), count, err);
+		cmd->count = 0;
+		cmd->pass_all = 1;
+		sc->sc_mcast_count = 0;
+		sc->sc_mcast_pass_all = 1;
+		err = iwx_send_cmd_pdu(sc, IWX_MCAST_FILTER_CMD, 0,
+		    roundup(sizeof(*cmd), 4), cmd);
+	}
 	kmem_intr_free(cmd, size);
 	return err;
 }
@@ -10439,8 +10530,14 @@ iwx_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 		err = (cmd == SIOCADDMULTI) ?
 		    ether_addmulti(sa, &sc->sc_ec) :
 		    ether_delmulti(sa, &sc->sc_ec);
-		if (err == ENETRESET)
+		if (err == ENETRESET) {
+			/* LISPBSD: the joined groups changed. */
 			err = 0;
+			if ((ifp->if_flags & IFF_RUNNING) != 0 &&
+			    ic->ic_state == IEEE80211_S_RUN &&
+			    (sc->sc_flags & IWX_FLAG_MAC_ACTIVE) != 0)
+				err = iwx_allow_mcast(sc);
+		}
 		break;
 
 	default:
@@ -12923,6 +13020,120 @@ iwx_apply_beacon_filter(struct iwx_softc *sc)
 	rw_exit(&sc->ioctl_rwl);
 }
 
+/* LISPBSD: apply hw.iwx.sleep to an associated interface at once. */
+static void
+iwx_apply_sleep(struct iwx_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	int s, err;
+
+	rw_enter(&sc->ioctl_rwl, RW_WRITER);
+	s = splnet();
+	if ((sc->sc_flags & IWX_FLAG_MAC_ACTIVE) &&
+	    ic->ic_state == IEEE80211_S_RUN && ic->ic_bss != NULL) {
+		err = iwx_set_pslevel(sc, 0, iwx_assoc_pslevel(ic), 0);
+		if (err)
+			printf("%s: power table update failed (error %d)\n",
+			    DEVNAME(sc), err);
+	}
+	splx(s);
+	rw_exit(&sc->ioctl_rwl);
+}
+
+static int
+iwx_sysctl_sleep(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct iwx_softc *sc;
+	int val = iwx_sleep, err, i;
+
+	node.sysctl_data = &val;
+	err = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (err || newp == NULL)
+		return err;
+	if (val != 0 && val != 1)
+		return EINVAL;
+	if (val == iwx_sleep)
+		return 0;
+	iwx_sleep = val;
+	for (i = 0; i < iwx_cd.cd_ndevs; i++)
+		if ((sc = device_lookup_private(&iwx_cd, i)) != NULL)
+			iwx_apply_sleep(sc);
+	return 0;
+}
+
+/* LISPBSD: apply hw.iwx.mcast_filter to an associated interface at once. */
+static void
+iwx_apply_mcast_filter(struct iwx_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	int s, err;
+
+	rw_enter(&sc->ioctl_rwl, RW_WRITER);
+	s = splnet();
+	if ((sc->sc_flags & IWX_FLAG_MAC_ACTIVE) &&
+	    ic->ic_state == IEEE80211_S_RUN && ic->ic_bss != NULL) {
+		err = iwx_allow_mcast(sc);
+		if (err)
+			printf("%s: multicast filter update failed "
+			    "(error %d)\n", DEVNAME(sc), err);
+	}
+	splx(s);
+	rw_exit(&sc->ioctl_rwl);
+}
+
+static int
+iwx_sysctl_mcast_filter(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct iwx_softc *sc;
+	int val = iwx_mcast_filter, err, i;
+
+	node.sysctl_data = &val;
+	err = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (err || newp == NULL)
+		return err;
+	if (val != 0 && val != 1)
+		return EINVAL;
+	if (val == iwx_mcast_filter)
+		return 0;
+	iwx_mcast_filter = val;
+	for (i = 0; i < iwx_cd.cd_ndevs; i++)
+		if ((sc = device_lookup_private(&iwx_cd, i)) != NULL)
+			iwx_apply_mcast_filter(sc);
+	return 0;
+}
+
+/*
+ * LISPBSD: hw.iwx.mcast_status, one line per device: the multicast filter
+ * that the firmware has, and the number of joined groups in it.
+ */
+static int
+iwx_sysctl_mcast_status(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct iwx_softc *sc;
+	char buf[256];
+	size_t off = 0;
+	int i;
+
+	buf[0] = '\0';
+	for (i = 0; i < iwx_cd.cd_ndevs && off < sizeof(buf); i++) {
+		if ((sc = device_lookup_private(&iwx_cd, i)) == NULL)
+			continue;
+		off += snprintf(buf + off, sizeof(buf) - off,
+		    "%s%s: filter=%d pass_all=%d groups=%d",
+		    off ? "\n" : "", DEVNAME(sc), iwx_mcast_filter,
+		    sc->sc_mcast_pass_all, sc->sc_mcast_count);
+	}
+	if (off >= sizeof(buf))
+		buf[sizeof(buf) - 1] = '\0';
+
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
 static int
 iwx_sysctl_beacon_filter(SYSCTLFN_ARGS)
 {
@@ -13216,6 +13427,29 @@ SYSCTL_SETUP(sysctl_iwx, "sysctl iwx(4) subtree setup")
 	    "beacon_filter",
 	    SYSCTL_DESCR("Firmware drops unchanged beacons (0/1)"),
 	    iwx_sysctl_beacon_filter, 0, NULL, 0, CTL_CREATE, CTL_EOL)) != 0)
+		goto err;
+
+	if ((rc = sysctl_createv(clog, 0, &rnode, &cnode,
+	    CTLFLAG_PERMANENT|CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "sleep",
+	    SYSCTL_DESCR("Deepest power save while associated: short data "
+	    "timeouts, low-power receive, skipped beacons (0/1)"),
+	    iwx_sysctl_sleep, 0, NULL, 0, CTL_CREATE, CTL_EOL)) != 0)
+		goto err;
+
+	if ((rc = sysctl_createv(clog, 0, &rnode, &cnode,
+	    CTLFLAG_PERMANENT|CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "mcast_filter",
+	    SYSCTL_DESCR("Firmware passes only the joined multicast groups "
+	    "(0/1)"),
+	    iwx_sysctl_mcast_filter, 0, NULL, 0, CTL_CREATE, CTL_EOL)) != 0)
+		goto err;
+
+	if ((rc = sysctl_createv(clog, 0, &rnode, &cnode,
+	    CTLFLAG_PERMANENT|CTLFLAG_READONLY, CTLTYPE_STRING,
+	    "mcast_status",
+	    SYSCTL_DESCR("Multicast filter in the firmware"),
+	    iwx_sysctl_mcast_status, 0, NULL, 0, CTL_CREATE, CTL_EOL)) != 0)
 		goto err;
 
 	if ((rc = sysctl_createv(clog, 0, &rnode, &cnode,
