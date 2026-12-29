@@ -1,0 +1,61 @@
+$NetBSD$
+
+Pass WSCONS_EVENT_[HV]SCROLL on as finger scrolling instead of wheel
+scrolling.  imt(4) sends these events for two-finger scrolling.  A value
+of zero marks the end of the scroll.  It becomes wl_pointer.axis_stop
+for kinetic scrolling.
+
+--- src/wscons.c.orig
++++ src/wscons.c
+@@ -35,6 +35,13 @@
+ #include "libinput-util.h"
+ #include "libinput-private.h"
+ 
++/*
++ * The size of one libinput scroll unit in WSCONS_EVENT_[HV]SCROLL values.
++ * imt(4) passes tenths of a unit to wsmouse_precision_scroll().  That
++ * function multiplies the value by 4096 / 12 (WSMOUSE_DEFAULT_SCROLL_DIST).
++ */
++#define WSCONS_FINGER_SCROLL_UNIT	(10.0 * 4096.0 / 12.0)
++
+ static const char default_seat[] = "seat0";
+ static const char default_seat_name[] = "default";
+ 
+@@ -339,23 +346,25 @@
+ 		//return LIBINPUT_EVENT_POINTER_MOTION_ABSOLUTE;
+ 		break;
+ 
++	/*
++	 * Precision scroll events come from two-finger scrolling on imt(4).
++	 * They are passed on as finger scrolling.  A value of zero ends the
++	 * scroll.  wlroots turns a zero value into wl_pointer.axis_stop, and
++	 * clients start kinetic scrolling at that event.
++	 */
+ 	case WSCONS_EVENT_HSCROLL:
+-		delta.x = wsevent->value / 8;
++		delta.x = wsevent->value / WSCONS_FINGER_SCROLL_UNIT;
+ 		delta.y = 0;
+-		v120.x = wsevent->value / 16;
+-		v120.y = 0;
+-		pointer_notify_axis_wheel(device, time,
+-		                          bit(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL),
+-		                          &delta, &v120);
++		pointer_notify_axis_finger(device, time,
++		                           bit(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL),
++		                           &delta);
+ 		break;
+ 	case WSCONS_EVENT_VSCROLL:
+ 		delta.x = 0;
+-		delta.y = wsevent->value / 8;
+-		v120.x = 0;
+-		v120.y = wsevent->value / 16;
+-		pointer_notify_axis_wheel(device, time,
+-		                          bit(LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL),
+-		                          &delta, &v120);
++		delta.y = wsevent->value / WSCONS_FINGER_SCROLL_UNIT;
++		pointer_notify_axis_finger(device, time,
++		                           bit(LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL),
++		                           &delta);
+ 		break;
+ 
+ #ifdef WSCONS_EVENT_SYNC
