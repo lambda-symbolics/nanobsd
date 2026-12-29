@@ -1,0 +1,8 @@
+# Kernel 244 test, 2026-12-30: once kernel 244 runs, the next boot uses the
+# boot.cfg saved in /boot.cfg.next (kernel 243 by default), so that a panic
+# in kernel 244 cannot repeat at every boot.  Remove this file after the test.
+case "$(/sbin/sysctl -n kern.version 2>/dev/null)" in
+*'#244:'*)
+	[ -f /boot.cfg.next ] && /bin/cp /boot.cfg.next /boot.cfg
+	;;
+esac
