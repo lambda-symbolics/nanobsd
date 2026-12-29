@@ -93,6 +93,12 @@ struct hdaudio_codec {
 	u_int				co_nfg;
 	struct hdaudio_function_group	*co_fg;
 	struct hdaudio_softc		*co_host;
+	/*
+	 * LispBSD: commands in a row that got no reply, and the time of the
+	 * last command that was really sent (hdaudio_command_locked).
+	 */
+	u_int				co_misses;
+	int				co_last_try;
 };
 
 #define	DMA_KERNADDR(dma)	((dma)->dma_addr)

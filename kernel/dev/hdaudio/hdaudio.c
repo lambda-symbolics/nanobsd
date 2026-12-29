@@ -66,12 +66,21 @@ __KERNEL_RCSID(0, "$NetBSD: hdaudio.c,v 1.18 2022/04/07 19:33:37 andvar Exp $");
  */
 #define	HDAUDIO_CMD_TIMEOUT	500
 #define	HDAUDIO_CMD_SETTLE	100	/* after a timeout: let the late reply land */
+/*
+ * LispBSD: a codec that missed HDAUDIO_DEAD_MISSES replies in a row is only
+ * asked again once per HDAUDIO_DEAD_RETRY_MS.  The other commands to it fail
+ * at once.  The HDMI codec does not answer while the display is powered down,
+ * and every resume sent it 23 commands that each waited out the timeout.
+ */
+#define	HDAUDIO_DEAD_MISSES	3
+#define	HDAUDIO_DEAD_RETRY_MS	1000
 
 /*
  * LispBSD: counters for hw.hdaudio.stats (all controllers together).
  */
 static struct hdaudio_stats {
 	volatile uint64_t	cmd_timeouts;	/* no reply in HDAUDIO_CMD_TIMEOUT */
+	volatile uint64_t	cmd_skipped;	/* not sent, the codec does not answer */
 	volatile uint64_t	stale_replies;	/* replies nobody was waiting for */
 	volatile uint64_t	foreign_replies;/* reply from another codec */
 	volatile uint64_t	unsol_events;
@@ -410,6 +419,16 @@ hdaudio_command_locked(struct hdaudio_codec *co, int nid, uint32_t control,
 
 	KASSERT(mutex_owned(&sc->sc_corb_mtx));
 
+	/* LispBSD: see HDAUDIO_DEAD_MISSES. */
+	if (co->co_misses >= HDAUDIO_DEAD_MISSES &&
+	    getticks() - co->co_last_try <
+	    mstohz(HDAUDIO_DEAD_RETRY_MS)) {
+		HDAUDIO_STAT_INC(cmd_skipped);
+		*respp = 0xffffffff;
+		return ETIMEDOUT;
+	}
+	co->co_last_try = getticks();
+
 	/*
 	 * LispBSD: the previous command timed out; its reply may still come.
 	 * Give it a moment and drop whatever lands, so it cannot be returned
@@ -452,11 +471,22 @@ hdaudio_command_locked(struct hdaudio_codec *co, int nid, uint32_t control,
 	if (error) {
 		HDAUDIO_STAT_INC(cmd_timeouts);
 		sc->sc_rirb_desync = true;
-		hda_error(sc, "no response codec=%u nid=%d verb=0x%x param=0x%x corb=%x/%x rirb=%x/%x\n",
-		    co->co_addr, nid, control, param,
-		    hda_read2(sc, HDAUDIO_MMIO_CORBRP),
-		    hda_read2(sc, HDAUDIO_MMIO_CORBWP),
-		    hda_read2(sc, HDAUDIO_MMIO_RIRBWP), sc->sc_rirbrp);
+		if (co->co_misses < HDAUDIO_DEAD_MISSES) {
+			hda_error(sc, "no response codec=%u nid=%d verb=0x%x param=0x%x corb=%x/%x rirb=%x/%x\n",
+			    co->co_addr, nid, control, param,
+			    hda_read2(sc, HDAUDIO_MMIO_CORBRP),
+			    hda_read2(sc, HDAUDIO_MMIO_CORBWP),
+			    hda_read2(sc, HDAUDIO_MMIO_RIRBWP), sc->sc_rirbrp);
+			if (co->co_misses + 1 == HDAUDIO_DEAD_MISSES)
+				hda_print(sc, "codec %u does not answer, "
+				    "trying it once a second\n", co->co_addr);
+		}
+		co->co_misses++;
+	} else {
+		if (co->co_misses >= HDAUDIO_DEAD_MISSES)
+			hda_print(sc, "codec %u answers again\n",
+			    co->co_addr);
+		co->co_misses = 0;
 	}
 
 	/* Clear response interrupt status */
@@ -1250,6 +1280,7 @@ SYSCTL_SETUP(sysctl_hw_hdaudio_setup, "hw.hdaudio")
 		} ctr[] = {
 #define	HDAUDIO_CTR(f, d)	{ #f, d, &hdaudio_stats.f }
 			HDAUDIO_CTR(cmd_timeouts, "Codec commands without a reply"),
+			HDAUDIO_CTR(cmd_skipped, "Codec commands not sent because the codec does not answer"),
 			HDAUDIO_CTR(stale_replies, "Replies dropped because no command waited for them"),
 			HDAUDIO_CTR(foreign_replies, "Replies dropped because another codec sent them"),
 			HDAUDIO_CTR(unsol_events, "Unsolicited responses"),
