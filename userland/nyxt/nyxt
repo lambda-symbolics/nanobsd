@@ -14,4 +14,7 @@ if [ -f "$prefs" ] && [ ! -L "$profile/user.js" ]; then
 	ln -sf "$prefs" "$profile/user.js"
 fi
 
-exec /usr/local/lib/nyxt/nyxt "$@"
+# The MCP server of Nyxt listens on 127.0.0.1:7451.  Autolith connects to it
+# with the token in ~/.local/share/nyxt/mcp-token (see the Autolith mcp.sexp
+# and init.lisp in dotfiles/.config/autolith).
+exec /usr/local/lib/nyxt/nyxt --mcp-port "${NYXT_MCP_PORT:-7451}" "$@"
