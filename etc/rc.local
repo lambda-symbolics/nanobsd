@@ -49,6 +49,9 @@ sysctl -w hw.acpi.sleep.idle_d3=1 >/dev/null 2>&1
 
 # Disable unused USB data controllers; run `usb on` when needed.
 /usr/local/bin/usb off >/dev/null 2>&1
+# The second I2C controller has no device attached.  A suspended dwiic(4)
+# is put in D3 by the PCI layer.
+drvctl -S dwiic1 >/dev/null 2>&1
 # Enable tickless idle; s0ix preserves this policy across suspend.
 sysctl -w machdep.cidle.tickless=1 >/dev/null 2>&1
 
