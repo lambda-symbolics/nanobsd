@@ -19,3 +19,10 @@ on the laptop and run the scripts as root from there.
   copies text from Nyxt and from wl-copy and checks that each side sees the
   copy of the other. It also checks that an image on the clipboard gives no
   text to Nyxt.
+- yt-dump.mjs and yt-filter-check.sh test the uBlock rules for YouTube Shorts
+  and Playables on a workstation with Chromium and node. yt-dump.mjs renders
+  a YouTube page and writes the DOM to a file. yt-filter-check.sh counts the
+  elements that the rules in policies.json hide, and the normal videos that
+  are hidden by mistake. Example: node yt-dump.mjs
+  'https://www.youtube.com/results?search_query=cooking' search.html, then
+  yt-filter-check.sh .../distribution/policies.json search.html.

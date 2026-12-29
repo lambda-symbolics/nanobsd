@@ -114,6 +114,23 @@ contains the source picker and a live preview.
 from addons.mozilla.org on the first start. The extension is enabled by
 default.
 
+** YouTube Shorts and Playables
+
+The policy file also contains uBlock rules that hide YouTube Shorts and
+YouTube Playables (2026-12-29).  uBlock writes the rules into "My filters" at
+each start, so a change made in the dashboard is lost at the next start.  The
+rules match the links to =/shorts/= and =/playables=, the Shorts and Playables
+entries of the sidebar, the two channel tabs and the Shorts search filter.
+
+The rules were tested on pages rendered by headless Chromium: a search page
+(15 Shorts in 3 shelves hidden, 11 normal videos kept), a channel page and a
+watch page.  The home feed was not tested, because YouTube shows an empty home
+page without a login.
+
+The policy also installs the extension Youtube-shorts block, which is also
+used in Firefox on the workstation.  The extension opens a =/shorts/= link in
+the normal player.
+
 * Profile
 
 Nyxt uses a separate Firefox profile in =~/.local/share/nyxt/gecko-profile=.
