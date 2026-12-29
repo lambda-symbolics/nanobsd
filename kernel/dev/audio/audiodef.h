@@ -238,6 +238,12 @@ struct audio_trackmixer {
 	 * Must be protected by sc_intr_lock.
 	 */
 	int		voltimer;
+	/*
+	 * LispBSD: true if the last mixed block was multiplied by the boost
+	 * of the device.  The volume then belongs to the limiter of the
+	 * boost.  Must be protected by sc_intr_lock.
+	 */
+	bool		boosted;
 
 	audio_format2_t	mixfmt;
 	void		*mixsample;	/* mixing buf in double-sized int */

@@ -640,6 +640,7 @@ static int audio_mixers_set_format(struct audio_softc *,
 static void audio_mixers_get_format(struct audio_softc *, struct audio_info *);
 static int audio_sysctl_blk_ms(SYSCTLFN_PROTO);
 static int audio_sysctl_multiuser(SYSCTLFN_PROTO);
+static int audio_sysctl_boost(SYSCTLFN_PROTO);
 #if defined(AUDIO_DEBUG)
 static int audio_sysctl_debug(SYSCTLFN_PROTO);
 static void audio_format2_tostr(char *, size_t, const audio_format2_t *);
@@ -666,6 +667,7 @@ static void audio_mixer_destroy(struct audio_softc *, audio_trackmixer_t *);
 static void audio_pmixer_start(struct audio_softc *, bool);
 static void audio_pmixer_process(struct audio_softc *);
 static void audio_pmixer_agc(audio_trackmixer_t *, int);
+static void audio_pmixer_boost(audio_trackmixer_t *, int, int);
 static int  audio_pmixer_mix_track(audio_trackmixer_t *, audio_track_t *, int);
 static void audio_pmixer_output(struct audio_softc *);
 static int  audio_pmixer_halt(struct audio_softc *);
@@ -1119,6 +1121,7 @@ audioattach(device_t parent, device_t self, void *aux)
 	    sc->sc_outports.allports, sc->sc_outports.master);
 
 	sc->sc_idle_stop_ms = 5000;
+	sc->sc_boost = AUDIO_BOOST_MIN;
 	sysctl_createv(&sc->sc_log, 0, NULL, &node,
 	    0,
 	    CTLTYPE_NODE, device_xname(sc->sc_dev),
@@ -1155,6 +1158,14 @@ audioattach(device_t parent, device_t self, void *aux)
 		    CTLTYPE_QUAD, "idle_stops",
 		    SYSCTL_DESCR("Play mixer halts for idleness"),
 		    NULL, 0, &sc->sc_idle_stops, 0,
+		    CTL_HW, node->sysctl_num, CTL_CREATE, CTL_EOL);
+
+		/* LispBSD: gain above the hardware volume */
+		sysctl_createv(&sc->sc_log, 0, NULL, NULL,
+		    CTLFLAG_READWRITE,
+		    CTLTYPE_INT, "boost",
+		    SYSCTL_DESCR("Gain of the play mixer in percent (100: none, at most 400), limited so that it does not clip"),
+		    audio_sysctl_boost, 0, (void *)sc, 0,
 		    CTL_HW, node->sysctl_num, CTL_CREATE, CTL_EOL);
 
 #if defined(AUDIO_DEBUG)
@@ -2782,6 +2793,7 @@ audio_unlink(struct audio_softc *sc, audio_file_t *file)
 			/* intr_lock is not necessary, but just manners. */
 			mutex_enter(sc->sc_intr_lock);
 			sc->sc_pmixer->volume = 256;
+			sc->sc_pmixer->boosted = false;
 			sc->sc_pmixer->voltimer = 0;
 			mutex_exit(sc->sc_intr_lock);
 		}
@@ -5337,6 +5349,7 @@ audio_mixer_init(struct audio_softc *sc, int mode,
 
 	mixer->hwbuf.fmt = *hwfmt;
 	mixer->volume = 256;
+	mixer->boosted = false;
 	mixer->blktime_d = 1000;
 	mixer->blktime_n = audio_mixer_calc_blktime(sc, mixer);
 	sc->sc_blk_ms = mixer->blktime_n;
@@ -5652,6 +5665,7 @@ audio_pmixer_process(struct audio_softc *sc)
 	int frame_count;
 	int sample_count;
 	int mixed;
+	int boost;
 	int i;
 	aint2_t *m;
 	aint_t *h;
@@ -5717,9 +5731,27 @@ audio_pmixer_process(struct audio_softc *sc)
 			mixer->idle_blocks++;
 	} else {
 		mixer->idle_blocks = 0;
-		if (mixed > 1) {
-			/* If there are multiple tracks, do auto gain control */
-			audio_pmixer_agc(mixer, sample_count);
+		boost = sc->sc_boost;
+		if (boost > AUDIO_BOOST_MIN) {
+			/* LispBSD: gain above the hardware volume */
+			audio_pmixer_boost(mixer, sample_count, boost);
+		} else {
+			if (mixer->boosted) {
+				/*
+				 * The boost was switched off.  Unity gain is
+				 * not louder than the limited boost was.
+				 */
+				mixer->volume = 256;
+				mixer->voltimer = 0;
+				mixer->boosted = false;
+			}
+			if (mixed > 1) {
+				/*
+				 * If there are multiple tracks, do auto gain
+				 * control
+				 */
+				audio_pmixer_agc(mixer, sample_count);
+			}
 		}
 
 		/* Apply master volume */
@@ -5735,10 +5767,19 @@ audio_pmixer_process(struct audio_softc *sc)
 			 * several times per second.  If it's too fast, you
 			 * can recognize that the volume changes up and down
 			 * quickly and it's not so comfortable.
+			 * LispBSD: the limiter of the boost recovers a
+			 * quarter of the remaining distance each step
+			 * (about a second), because one loud peak would
+			 * otherwise keep a boosted stream quiet for half a
+			 * minute.
 			 */
 			mixer->voltimer += mixer->blktime_n;
 			if (mixer->voltimer * 4 >= mixer->blktime_d) {
-				mixer->volume++;
+				if (mixer->boosted)
+					mixer->volume +=
+					    MAX(1, (256 - mixer->volume) / 4);
+				else
+					mixer->volume++;
 				mixer->voltimer = 0;
 #if defined(AUDIO_DEBUG_AGC)
 				TRACE(1, "volume recover: %d", mixer->volume);
@@ -5785,6 +5826,28 @@ audio_pmixer_process(struct audio_softc *sc)
 	    (int)mixer->mixseq,
 	    mixer->hwbuf.head, mixer->hwbuf.used, mixer->hwbuf.capacity,
 	    (mixed == 0) ? " silent" : "");
+}
+
+/*
+ * LispBSD: multiply the mixed samples by BOOST percent.  The auto gain
+ * control then lowers the master volume so that the block does not clip.
+ * Must be called with sc_intr_lock held.
+ */
+static void
+audio_pmixer_boost(audio_trackmixer_t *mixer, int sample_count, int boost)
+{
+	aint2_t *m;
+	int gain;
+	int i;
+
+	gain = boost * 256 / 100;
+	m = mixer->mixsample;
+	for (i = 0; i < sample_count; i++) {
+		*m = AUDIO_SCALEDOWN(*m * gain, 8);
+		m++;
+	}
+	mixer->boosted = true;
+	audio_pmixer_agc(mixer, sample_count);
 }
 
 /*
@@ -8429,6 +8492,32 @@ audio_sysctl_multiuser(SYSCTLFN_ARGS)
 abort:
 	audio_exlock_exit(sc);
 	return error;
+}
+
+/*
+ * LispBSD: get or set the boost of the play mixer in percent
+ * (AUDIO_BOOST_MIN to AUDIO_BOOST_MAX).
+ */
+static int
+audio_sysctl_boost(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node;
+	struct audio_softc *sc;
+	int t;
+	int error;
+
+	node = *rnode;
+	sc = node.sysctl_data;
+
+	t = sc->sc_boost;
+	node.sysctl_data = &t;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (t < AUDIO_BOOST_MIN || t > AUDIO_BOOST_MAX)
+		return EINVAL;
+	sc->sc_boost = t;
+	return 0;
 }
 
 #if defined(AUDIO_DEBUG)

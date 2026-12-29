@@ -282,7 +282,16 @@ struct audio_softc {
 	 * descriptor stays open): park it too after sc_idle_stop_ms.
 	 */
 	callout_t	sc_idle_park;
+	/*
+	 * LispBSD: the gain of the play mixer above the hardware volume, in
+	 * percent.  100 is no gain.  A limiter lowers the gain for blocks
+	 * that would clip.
+	 */
+	volatile int	sc_boost;
 };
+
+#define AUDIO_BOOST_MIN	100
+#define AUDIO_BOOST_MAX	400
 
 #ifdef DIAGNOSTIC
 #define DIAGNOSTIC_filter_arg(arg) audio_diagnostic_filter_arg(__func__, (arg))
