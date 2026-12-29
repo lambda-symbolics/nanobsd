@@ -4,10 +4,14 @@ PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/pkg/sbin:/usr/pkg/bin
 export PATH
 LOCK=/var/run/s0ix.lock
 TICKLESS=
-restore_tickless()
+WIFISLEEP=
+restore_awake()
 {
 	case "$TICKLESS" in
 	0|1) sysctl -w machdep.cidle.tickless="$TICKLESS" >/dev/null ;;
+	esac
+	case "$WIFISLEEP" in
+	0|1) sysctl -w hw.iwx.sleep="$WIFISLEEP" >/dev/null ;;
 	esac
 }
 charge() { envstat -d acpibat0 2>/dev/null | awk '/charge:/ {print $2; exit}'; }
@@ -27,10 +31,16 @@ restore_brightness()
 case "$1" in
 suspend)
 	mkdir "$LOCK" 2>/dev/null || exit 0
-	trap 'restore_tickless; rmdir "$LOCK"' EXIT
+	trap 'restore_awake; rmdir "$LOCK"' EXIT
 	TICKLESS=$(sysctl -n machdep.cidle.tickless) || exit 1
 	# The low-power hold needs tickless idle; restore the awake policy on exit.
 	sysctl -w machdep.cidle.tickless=1 >/dev/null || exit 1
+	# If Wi-Fi stays associated during the hold, the radio skips beacons
+	# and goes back to sleep 10 ms after a frame.
+	if [ "$(sysctl -n hw.acpi.sleep.freeze_keep_net)" = 1 ] &&
+	    WIFISLEEP=$(sysctl -n hw.iwx.sleep 2>/dev/null); then
+		sysctl -w hw.iwx.sleep=1 >/dev/null
+	fi
 	# Do not touch the level here: i915 turns the panel off for the freeze
 	# anyway.  (Zeroing it once made every resume flash at full brightness.)
 	# Whole-machine power over the suspension, from the battery gauge.
