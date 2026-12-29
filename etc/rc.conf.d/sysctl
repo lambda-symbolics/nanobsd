@@ -1,8 +1,0 @@
-# Kernel 240 test, 2026-12-29: once kernel 240 runs, the next boot uses the
-# boot.cfg saved in /boot.cfg.next (kernel 239 by default), so that a panic
-# in kernel 240 cannot repeat at every boot.  Remove this file after the test.
-case "$(/sbin/sysctl -n kern.version 2>/dev/null)" in
-*'#240:'*)
-	[ -f /boot.cfg.next ] && /bin/cp /boot.cfg.next /boot.cfg
-	;;
-esac
