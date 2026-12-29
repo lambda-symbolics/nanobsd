@@ -3240,6 +3240,7 @@ struct acpi_adr_pwr {
 #define ADRPWR_COLD		0x01		/* D3cold instead of D3hot */
 #define ADRPWR_NODRIVER		0x02		/* only with the driver absent or suspended and no device bound */
 #define ADRPWR_NOPS3		0x04		/* cold without _PS3 (idle_d3_exp bit 0 runs it anyway) */
+#define ADRPWR_UNBOUND		0x08		/* only with no driver attached, active or suspended */
 	ACPI_HANDLE		ap_changed;	/* set while moved away from D0 */
 	int			ap_previous;
 	/*
@@ -3373,6 +3374,18 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 				}
 				break;
 			}
+			if (ap->ap_flags & ADRPWR_UNBOUND) {
+				device_t gdv = acpi_pcidev_find_dev(ad);
+
+				if (gdv != NULL) {
+					aprint_normal_dev(sc->sc_dev,
+					    "%s: adr=0x%x has %s, skipped\n",
+					    what, ap->ap_adr,
+					    device_xname(gdv));
+					ap->ap_state = ADRPWR_SKIPPED;
+					break;
+				}
+			}
 			if ((ap->ap_flags & ADRPWR_NODRIVER) &&
 			    (acpi_idle_d3_exp & 4) == 0) {
 				device_t gdv = acpi_pcidev_find_dev(ad);
@@ -3475,7 +3488,7 @@ acpi_s2idle_powerdown(struct acpi_softc *sc, int state)
 		{ .ap_adr = 0x00150000 },	/* LPSS I2C0 -> LPSS_PG (w1.22, mode0 REQUIRED) */
 		{ .ap_adr = 0x00150003 },	/* LPSS I2C3 -> LPSS_PG */
 		{ .ap_adr = 0x00050000, .ap_flags = ADRPWR_COLD }, /* IPU / image sensor -> IS_D3 (w2.8, mode0 REQUIRED) */
-		{ .ap_adr = 0x00120000, .ap_flags = ADRPWR_COLD }, /* ISH (sensor hub) */
+		{ .ap_adr = 0x00120000, .ap_flags = ADRPWR_COLD | ADRPWR_UNBOUND }, /* ISH (sensor hub): ish(4) keeps it in D0 */
 		{ .ap_adr = 0x00140000 },	/* xHCI (USB2) */
 		{ .ap_adr = 0x000d0000, .ap_flags = ADRPWR_COLD | ADRPWR_NODRIVER }, /* TCSS xHCI: cold when empty (its driver is suspended by the freeze) */
 		{ .ap_adr = 0x00160000, .ap_flags = ADRPWR_COLD }, /* HECI / CSME */
@@ -3511,7 +3524,7 @@ acpi_s2idle_powerdown(struct acpi_softc *sc, int state)
  */
 static struct acpi_adr_pwr acpi_idle_table[] = {
 	{ .ap_adr = 0x00050000, .ap_flags = ADRPWR_COLD }, /* IPU / image sensor */
-	{ .ap_adr = 0x00120000, .ap_flags = ADRPWR_COLD }, /* ISH (sensor hub) */
+	{ .ap_adr = 0x00120000, .ap_flags = ADRPWR_COLD | ADRPWR_UNBOUND }, /* ISH (sensor hub) */
 	{ .ap_adr = 0x00160000, .ap_flags = ADRPWR_COLD }, /* HECI / CSME */
 	{ .ap_adr = 0x00080000, .ap_flags = ADRPWR_COLD }, /* GNA */
 };
