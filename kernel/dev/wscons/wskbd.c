@@ -159,6 +159,8 @@ int	wskbddebug = 0;
 #define DPRINTF(x)
 #endif
 
+volatile int wskbd_last_key_ticks;
+
 struct wskbd_internal {
 	const struct wskbd_mapdata *t_keymap;
 
@@ -660,6 +662,22 @@ wskbd_detach(device_t self, int flags)
 	return (0);
 }
 
+/*
+ * Return true if KEYCODE is mapped to a modifier in the current keymap of
+ * SC.
+ */
+static bool
+wskbd_key_is_modifier(const struct wskbd_softc *sc, int keycode)
+{
+	const struct wscons_keymap *kp;
+
+	if (sc->sc_map == NULL || keycode < 0 || keycode >= sc->sc_maplen)
+		return false;
+	kp = &sc->sc_map[keycode];
+	return KS_GROUP(kp->group1[0]) == KS_GROUP_Mod ||
+	    KS_GROUP(kp->command) == KS_GROUP_Mod;
+}
+
 void
 wskbd_input(device_t dev, u_int type, int value)
 {
@@ -669,6 +687,13 @@ wskbd_input(device_t dev, u_int type, int value)
 #endif
 
 	lpsched_input_activity();
+
+	/*
+	 * Held modifiers repeat in raw mode, so they do not count as typing
+	 * for the touchpad.
+	 */
+	if (type == WSCONS_EVENT_KEY_DOWN && !wskbd_key_is_modifier(sc, value))
+		wskbd_last_key_ticks = getticks();
 
 	if (sc->sc_repeating) {
 		sc->sc_repeating = 0;

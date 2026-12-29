@@ -93,6 +93,13 @@ int	wskbddevprint(void *, const char *);
  * Callbacks from the keyboard driver to the wskbd interface driver.
  */
 void	wskbd_input(device_t, u_int, int);
+
+/*
+ * The getticks() value at the last press of a key that is not a modifier.
+ * Key presses on all keyboards update the value.
+ */
+extern volatile int wskbd_last_key_ticks;
+
 /* for WSDISPLAY_COMPAT_RAWKBD */
 void	wskbd_rawinput(device_t, u_char *, int);
 

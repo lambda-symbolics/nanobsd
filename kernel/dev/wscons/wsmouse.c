@@ -532,6 +532,11 @@ wsmouse_input(device_t wsmousedev, u_int btns /* 0 is up */,
 out:	KERNEL_UNLOCK_ONE(NULL);
 }
 
+/*
+ * Inject precision scroll events for the horizontal motion X and the
+ * vertical motion Y.  The event queue is protected by the kernel lock, as
+ * in wsmouse_input().
+ */
 void
 wsmouse_precision_scroll(device_t wsmousedev, int x, int y)
 {
@@ -540,9 +545,13 @@ wsmouse_precision_scroll(device_t wsmousedev, int x, int y)
 	struct wscons_event events[2];
 	int nevents = 0;
 
+	lpsched_input_activity();
+
+	KERNEL_LOCK(1, NULL);
+
 	evar = sc->sc_base.me_evp;
 	if (evar == NULL)
-		return;
+		goto out;
 
 	if (sc->sc_reverse_scroll) {
 		x = -x;
@@ -564,7 +573,35 @@ wsmouse_precision_scroll(device_t wsmousedev, int x, int y)
 		nevents++;
 	}
 
-	(void)wsevent_inject(evar, events, nevents);
+	if (nevents > 0)
+		(void)wsevent_inject(evar, events, nevents);
+out:	KERNEL_UNLOCK_ONE(NULL);
+}
+
+/*
+ * Inject a VSCROLL and an HSCROLL event of value zero.  The zero values
+ * mark the end of a sequence of precision scroll events, such as the lift
+ * of the fingers after two-finger scrolling.
+ */
+void
+wsmouse_precision_scroll_stop(device_t wsmousedev)
+{
+	struct wsmouse_softc *sc = device_private(wsmousedev);
+	struct wseventvar *evar;
+	struct wscons_event events[2];
+
+	KERNEL_LOCK(1, NULL);
+
+	evar = sc->sc_base.me_evp;
+	if (evar == NULL || evar->q == NULL)
+		goto out;
+
+	events[0].type = WSCONS_EVENT_VSCROLL;
+	events[0].value = 0;
+	events[1].type = WSCONS_EVENT_HSCROLL;
+	events[1].value = 0;
+	(void)wsevent_inject(evar, events, 2);
+out:	KERNEL_UNLOCK_ONE(NULL);
 }
 
 static void
