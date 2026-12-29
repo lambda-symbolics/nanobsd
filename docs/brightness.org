@@ -111,3 +111,53 @@ Linux 5.6 did.  Not seen to glitch; if a flicker remains with the heart fix,
 3. Plug and pull the charger: the two remembered levels, nothing else.
 4. Reading mode (an animating page, 15 s without input on battery): no
    black frame at the switch either way.
+
+* The flash at a charger change (kernel 243, 2026-12-29)
+
+The panel lit at full brightness for 0.2–0.5 s when the charger was
+connected or removed.  The recorder in =/etc/powerd/scripts/acadapter=
+measured a PWM duty of 100 % at the first sample of both AC events.  The
+level of =brightness(1)= came about 0.22 s later.
+
+The cause is in the firmware.  The EC queries =_Q26= (charger connected) and
+=_Q27= (charger removed) call =BRNS= if =VIGD= is set.  They then wait 500 ms
+and only after that send the AC notification, so powerd runs later.  =BRNS=
+reads the stored firmware level =BRLV= (15) and table =BNTN= (0), takes
+=BRTB[0][17]= = 0xFF and sends it with =GFX0.AINT(1, ...)=.  =AINT= writes
+the level to =BCLP= in the ASLE mailbox of the opregion and raises an ASLE
+interrupt.  i915 =asle_set_backlight= applied it.  Linux ignores these
+requests if the backlight is native.  That check was under
+=#ifndef __NetBSD__=.  =BRNS= only runs while the driver-ready flag =DRDY=
+is set, and i915 sets it at all times except during a suspend.
+
+The levels of the OS used the same mailbox: =_BCM= calls =AINT= too.  So
+i915 could not tell the two kinds of requests apart.
+
+Kernel 243 changes the path of the OS:
+
+- acpivga passes the level of a brightness request to a function of the
+  display driver (=acpidisp_register_backlight=) instead of =_BCM=.  It
+  falls back to =_BCM= if the function returns an error.  =_BQC= does not
+  know such a level, so acpivga returns the level that it set.
+- i915 registers =intel_opregion_set_backlight=.  It sets the level of all
+  panels with =intel_panel_set_backlight_acpi=, on a scale of 100.  It
+  returns =ENODEV= while the display is suspended.
+- i915 ignores the backlight requests in the ASLE mailbox while that
+  function is registered.
+- =hw.drm2.i915_modparams.lispbsd_native_backlight=0= returns to the old
+  path for both.
+
+=userland/brnsprobe/brnstest.sh= wakes the panel, runs =BRNS= with the
+brnsprobe module and records the PWM with blprobe.  It then sets 60 % and
+the old level through acpivga.
+
+| Kernel | PWM after =BRNS=               | 60 % through acpivga |
+|--------+--------------------------------+----------------------|
+|    242 | 100 % from 0.54 s, until reset | 60.0 %               |
+|    243 | unchanged at 11.0 %            | 60.0 %               |
+
+With the switch at 0, a level set through acpivga reached the panel through
+the mailbox, as before.  The brightness hotkey of the BIOS
+(=hw.acpi.thinkpad0.bios_brightness=) also uses =BRNS=.  On kernel 243 it
+has no effect, and the hotkeys work through powerd and acpivga.  A real
+charger change on kernel 243 is still to be checked with the recorder.
