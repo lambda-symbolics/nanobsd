@@ -78,6 +78,17 @@ by default. With a wait, the release of a fast click would reach the page
 before the press. Presses with modifiers and presses of other buttons wait
 for Nyxt, because Nyxt binds =C-button1= and =button2=.
 
+** Focus after a tab switch
+
+After a tab switch, the tab browser of Firefox moves the keyboard focus to the
+page of the new tab (=_adjustFocusBeforeTabSwitch= and
+=_adjustFocusAfterTabSwitch=, called by =AsyncTabSwitcher=). The prompt of
+=switch-buffer= shows the selected buffer without focus. Before 2026-12-29,
+the page therefore took the focus after the first key, and the following keys
+went to the page. The bridge now skips both functions if a Nyxt view, such as
+the prompt, has the focus. Nyxt focuses a page itself if the page must have
+the keyboard. =userland/nyxt/test/run-switch-test.sh= tests this.
+
 * Nyxt URL schemes
 
 Nyxt pages use the =nyxt=, =nyxt-resource= and =lisp= schemes. Top-level
@@ -284,6 +295,13 @@ Run it as root on the laptop.
 old one. Before this change, the copy failed while Nyxt ran, and the script
 stopped after it had removed the links to =libxul.so= and =omni.ja=. The next
 start of Nyxt then failed.
+
+Firefox keeps compiled copies of the bridge modules in the script cache of
+the profile (=startupCache/scriptCache-current.bin=). The cached copy is not
+compared with the file. A changed bridge is therefore not used by an existing
+profile until the cache is removed. Remove =startupCache= in the profile while
+Nyxt does not run. The tests use a new profile for each run, so they always
+use the bridge on disk.
 
 * environ in saved SBCL images
 

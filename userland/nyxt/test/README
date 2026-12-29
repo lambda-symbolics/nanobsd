@@ -31,3 +31,8 @@ on the laptop and run the scripts as root from there.
   eval to the MCP server with curl. It then starts a second Nyxt while the
   first one holds the port, and checks that the second one starts without the
   server.
+- run-switch-test.sh starts Nyxt from the source with switch-test.lisp. The
+  test opens three pages and the prompt of switch-buffer. It types "manual"
+  one key at a time and checks that every key reaches the prompt while the
+  prompt shows the other pages. It also checks the arrow keys, Return and
+  Escape.
