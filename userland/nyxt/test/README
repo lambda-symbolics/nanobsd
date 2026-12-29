@@ -26,3 +26,8 @@ on the laptop and run the scripts as root from there.
   are hidden by mistake. Example: node yt-dump.mjs
   'https://www.youtube.com/results?search_query=cooking' search.html, then
   yt-filter-check.sh .../distribution/policies.json search.html.
+- run-mcp-test.sh starts the installed Nyxt through the launcher under a
+  headless Mahogany, with its own HOME. It sends initialize, tools/list and an
+  eval to the MCP server with curl. It then starts a second Nyxt while the
+  first one holds the port, and checks that the second one starts without the
+  server.
