@@ -951,6 +951,11 @@ device	iwx: ifnet, arp, wlan, firmload
 attach	iwx at pci
 file	dev/pci/if_iwx.c		iwx
 
+# Intel Integrated Sensor Hub: firmware start and system states only
+device	ish
+attach	ish at pci
+file	dev/pci/ish.c			ish
+
 # Workbit NinjaSCSI-32 controllers
 # device declaration in sys/conf/files
 attach	njs at pci with njs_pci

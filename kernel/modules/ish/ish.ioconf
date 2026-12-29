@@ -1,0 +1,11 @@
+#	$NetBSD$
+
+ioconf ish
+
+include "conf/files"
+include "dev/i2o/files.i2o"
+include "dev/pci/files.pci"
+
+pseudo-root pci*
+
+ish* at pci? dev ? function ?
