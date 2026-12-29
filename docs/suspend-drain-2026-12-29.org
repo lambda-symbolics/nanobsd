@@ -1,0 +1,109 @@
+#+title: Suspend drain and idle power on the Nano, December 29, 2026
+
+* Summary
+- Good suspends drew 0.69–0.78 W until December 2. Since December 6
+  they draw 0.87–1.05 W. The step happened on kernel 232, so the kernels
+  233–238 did not cause it.
+- Kernels 233 and later removed the bad suspends (SLP_S0 at about 64 %,
+  1.1–1.7 W), which were the vrele loop described in
+  [[file:suspend-drain-2026-12-11.org][the December 11 notes]].
+- The extra 0.2 W is drawn outside the CPU package. The package draws
+  0.19–0.23 W in every good suspend, before and after the step.
+- Wi-Fi is not the cause. A suspend with Wi-Fi kept associated drew
+  0.94 W, and one with Wi-Fi suspended drew 0.88 W.
+- The keyboard backlight was off during the tests.
+- The PMC low-power status words latched at entry are the same before and
+  after the step.
+- The cause of the step is still unknown.
+
+* Method
+The log contains a =s0ix: resumed after N s on battery= message for each
+lid suspend, and the kernel messages of the hold contain the RAPL package
+energy (=rapl_dE=, units of 2^-esu J) and the SLP_S0 residency. I paired
+them for each suspend of at least one hour on battery. The package power
+is the package energy divided by the hold time. The rest is the battery
+power minus the package power.
+
+| Period                      | Kernel  | Battery W | Package W | Rest W    | SLP_S0  |
+|-----------------------------+---------+-----------+-----------+-----------+---------|
+| Oct 18 – Dec 2, good        | 183–232 | 0.69–0.83 | 0.19–0.24 | 0.46–0.62 | 95–97 % |
+| Dec 6 – Dec 11, good        | 232     | 0.90–0.97 | 0.21–0.22 | 0.68–0.75 | 96 %    |
+| Dec 13 – Dec 29             | 238     | 0.87–1.07 | 0.17–0.23 | 0.66–0.90 | 96–98 % |
+
+Suspends on the access point net6 (c8:7f:54:8f:62:fc) have the highest
+rest power of the December group, 0.79–0.90 W.
+
+On Dec 18 two suspends have a stuck LPIT counter (=slp_s0 delta=0=). One
+of them drew 0.71 W over 11.4 h, the other 1.28 W over 8.1 h.
+
+* Timed suspends on AC
+=userland/s0ix-ac= runs one timed hold with the charger connected. It sets
+=hw.acpi.thinkpad0.bat0.force_discharge=1=, so that the embedded
+controller powers the machine from the battery, and it restores the
+setting at the end. Kernel 238, access point net6 on channel 104, lid
+open, the panel blanked by Mahogany, no user programs:
+
+| Wi-Fi during the hold | Hold   | Battery Wh used | Battery W | Package W | SLP_S0 |
+|-----------------------+--------+-----------------+-----------+-----------+--------|
+| kept associated       | 1802 s |            0.47 |     0.938 |     0.289 | 98 %   |
+| suspended             | 1803 s |            0.44 |     0.878 |     0.192 | 98 %   |
+
+The gauge reports steps of 0.01 Wh, which is 0.02 W over 30 minutes.
+Wi-Fi costs 0.06 W at the battery during a hold. Most of that is package
+power, which comes from the host interrupts for received frames.
+About 0.65 W is drawn outside the package in both runs.
+
+Awake and idle, with the panel blanked, the machine drew 1.01–1.18 W.
+
+* The keyboard backlight and the cycle count
+=userland/acpiprobe= is a kernel module that prints the =_BIX= package of
+the battery and the result of the ThinkPad method =MLCG= when it is
+loaded. On December 29, =MLCG(0)= returned 0x250200: the backlight is
+supported and its level is 0. =_BIX= has revision 1 and reports 393
+cycles, a design capacity of 48.28 Wh and a last full capacity of
+42.14 Wh. Kernel 239 shows the cycle count as the =cycle count= sensor of
+=acpibat0=.
+
+* Multicast on the network
+In 60 s on net6, 77 multicast and broadcast frames reached the host:
+
+| Destination        | Frames | Kind          |
+|--------------------+--------+---------------|
+| 01:80:c2:00:00:00  |     29 | spanning tree |
+| 01:00:5e:7f:ff:fa  |     22 | SSDP          |
+| ff:ff:ff:ff:ff:ff  |     19 | broadcast     |
+| 01:80:c2:00:00:0e  |      6 | LLDP          |
+
+The iwx driver programmed the firmware to pass all multicast. Kernel 240
+programs the groups that the interface has joined (=hw.iwx.mcast_filter=,
+1 by default, status in =hw.iwx.mcast_status=). On net6 that removes 57
+of the 77 frames.
+
+* Wi-Fi power save during a hold
+During a hold with Wi-Fi kept associated, the firmware used power save
+level 2: it wakes for every DTIM beacon and stays awake 205 ms after a
+received frame and 307 ms after a sent one. For a suspended system with
+WoWLAN, Linux uses 10 ms timeouts, low-power receive and skips beacons up
+to 900 TU. Kernel 240 adds =hw.iwx.sleep=, which selects these settings.
+The beacons are not skipped on the 5 GHz radar channels (5250–5730 MHz),
+because the AP announces a channel switch in its beacons. =s0ix suspend=
+sets =hw.iwx.sleep=1= for a hold that keeps Wi-Fi associated.
+
+Kernel 240 is not tested yet. The kernel 240 test has a guard:
+=/etc/rc.conf.d/sysctl= copies =/boot.cfg.next= (kernel 239 by default)
+to =/boot.cfg= once kernel 240 runs, so that a panic in kernel 240 cannot
+repeat at every boot. Remove the guard after the test.
+
+* Idle at the kernel level
+With no user programs, the CPUs woke about 7 times a second for timers,
+and package C10 residency was 98.6 %. At about 1 mJ for each wake-up, the
+timers cost under 10 mW. The NVMe drive had one write burst every 30 s
+(the gefs+ commit). Kernel polling is no longer a measurable lever. The
+remaining idle power is in the devices outside the package.
+
+* Still open
+- The cause of the 0.2 W step in early December.
+- A test of kernel 240: the multicast filter and a hold with
+  =hw.iwx.sleep=1=, compared with the first row of the table above.
+- =/var/log/messages= is 30 MB, because it has not been rotated since
+  October 18. cron is disabled, so newsyslog does not run.
