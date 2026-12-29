@@ -15,9 +15,15 @@
  * NetBSD's existing wsmouse interface:
  *
  *	one finger	-> relative pointer motion (wsmouse_input)
- *	two fingers	-> scrolling (wsmouse_precision_scroll, which emits
- *			   real WSCONS_EVENT_[HV]SCROLL events)
- *	button/clickpad	-> button state
+ *	two fingers	-> scrolling, either as wheel clicks on the z/w axes
+ *			   or as WSCONS_EVENT_[HV]SCROLL events
+ *	button/clickpad	-> button state, chosen by the finger count
+ *	taps		-> left, right and middle clicks, tap and drag
+ *
+ * The gestures are decided by the engine in imt_gesture.c, which also
+ * rejects palms, resting thumbs and touches that start while typing.  This
+ * file parses the reports, feeds assembled frames to the engine and turns
+ * the actions of the engine into wsmouse calls.
  *
  * The pad must first be switched out of its mouse-emulation mode by writing
  * the Precision Touchpad value to the Input Mode feature report; until then
@@ -37,14 +43,19 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/ioctl.h>
 #include <sys/sysctl.h>
 #include <sys/pmf.h>
+#include <sys/mutex.h>
+#include <sys/callout.h>
+#include <sys/timevar.h>
 
 #include <dev/i2c/i2cvar.h>
 #include <dev/i2c/ihidev.h>
+#include <dev/i2c/imt_gesture.h>
 
 #include <dev/hid/hid.h>
 
 #include <dev/wscons/wsconsio.h>
 #include <dev/wscons/wsmousevar.h>
+#include <dev/wscons/wskbdvar.h>
 
 #define IMT_MAX_CONTACTS	10
 #define IMT_INPUT_MODE_MOUSE	0x00
@@ -70,14 +81,32 @@ __KERNEL_RCSID(0, "$NetBSD$");
  */
 #define IMT_MOTION_DIV_DEFAULT	3
 /*
- * Pad units per wheel click.  Scrolling is delivered as z/w axis deltas
- * through wsmouse_input(), NOT via wsmouse_precision_scroll(): the X ws
- * driver here consumes the wheel axes ("ZAxisMapping 4 5 6 7"), which is
- * also how pms(4) delivers the TrackPoint's working middle-button scroll.
- * wsmouse_precision_scroll() emits WSCONS_EVENT_[HV]SCROLL instead, which
- * that path ignores, so two-finger scrolling produced nothing at all.
+ * Pad units per wheel click.  Scroll mode 0 delivers scrolling as z/w axis
+ * deltas through wsmouse_input().  pms(4) delivers the middle-button scroll
+ * of the TrackPoint in the same way.  The X ws driver used these axes
+ * ("ZAxisMapping 4 5 6 7") and ignored WSCONS_EVENT_[HV]SCROLL events.
  */
 #define IMT_SCROLL_DIV_DEFAULT	100
+
+/*
+ * Scroll mode 1 sends WSCONS_EVENT_[HV]SCROLL events through
+ * wsmouse_precision_scroll().  The value passed to that function counts
+ * tenths of a libinput scroll unit.  With libinput, a finger travel of 1 mm
+ * on a touchpad gives about 12 units of scrolling.  A smooth_speed of 100 %
+ * therefore sends 120 tenths for each mm.
+ */
+#define IMT_SMOOTH_PER_MM	120
+#define IMT_SMOOTH_MAX		100000
+
+/* The defaults of the gestures.  The distances are given in mm. */
+#define IMT_TAP_MS_DEFAULT	180
+#define IMT_TAP_MOVE_MM		2
+#define IMT_THUMB_ZONE_DEFAULT	15	/* percent of the pad height */
+#define IMT_THUMB_MOVE_MM	5
+#define IMT_DWT_MS_DEFAULT	300
+
+/* The width of the pad that is assumed if the descriptor gives no size. */
+#define IMT_DEFAULT_WIDTH_MM	100
 
 /* Ignore absurd jumps, e.g. when a finger is lifted and set down elsewhere. */
 #define IMT_JUMP_LIMIT		400
@@ -87,6 +116,8 @@ struct imt_contact {
 	struct hid_location	loc_id;
 	struct hid_location	loc_x;
 	struct hid_location	loc_y;
+	struct hid_location	loc_conf;	/* Confidence */
+	bool			have_conf;
 	bool			valid;
 };
 
@@ -104,12 +135,27 @@ struct imt_softc {
 	int			sc_cfg_rid;	/* Input Mode feature report */
 	int			sc_cfg_size;	/* ...and its length in bytes */
 
-	/* gesture state, carried between reports */
-	int			sc_prev_x, sc_prev_y;
-	int			sc_prev_down;
+	/* pad geometry from the descriptor */
+	int			sc_xmin, sc_xmax;
+	int			sc_ymin, sc_ymax;
+	int			sc_upmm;	/* pad units per mm */
+	bool			sc_have_conf;	/* Confidence is reported */
+
+	/*
+	 * The gesture engine.  sc_gs and the arming of sc_tap_ch are
+	 * protected by sc_glock.  sc_glock is a spin mutex, so it is released
+	 * before any wsmouse call.
+	 */
+	kmutex_t		sc_glock;
+	struct imtg_state	sc_gs;
+	callout_t		sc_tap_ch;
+
 	uint32_t		sc_prev_btn;
 	/* sub-click scroll remainder, so slow drags still scroll */
 	int			sc_acc_x, sc_acc_y;
+	/* remainder of the smooth scroll conversion */
+	int			sc_sacc_x, sc_sacc_y;
+	bool			sc_smooth_sent;	/* a smooth scroll needs a stop */
 	int			sc_traced;
 
 	/* descriptor, kept for the descriptor-driven PTP handshake */
@@ -125,8 +171,6 @@ struct imt_softc {
 	int			sc_latency_rid;
 	struct hid_location	sc_loc_latency;
 
-	uint32_t		sc_prev_ids;	/* which contact IDs were down */
-
 	struct hid_location	sc_loc_scantime;
 	bool			sc_have_scantime;
 
@@ -136,7 +180,7 @@ struct imt_softc {
 	 * first packet of a frame and zero in the continuations.
 	 */
 	struct imt_fcontact {
-		int	id, x, y, tip;
+		int	id, x, y, tip, conf;
 	}			sc_frame[IMT_MAX_CONTACTS];
 	int			sc_frame_n;	/* records collected */
 	int			sc_frame_expect;/* records the frame will have */
@@ -147,7 +191,9 @@ static int	imt_match(device_t, cfdata_t, void *);
 static void	imt_attach(device_t, device_t, void *);
 static int	imt_detach(device_t, int);
 static void	imt_intr(struct ihidev *, void *, u_int);
-static void	imt_emit(struct imt_softc *, uint32_t);
+static void	imt_frame(struct imt_softc *, uint32_t);
+static void	imt_button(struct imt_softc *, uint32_t);
+static void	imt_tap_timeout(void *);
 
 static int	imt_set_mode(struct imt_softc *, uint8_t);
 static void	imt_scan_features(struct imt_softc *, const void *, int);
@@ -170,6 +216,22 @@ int imt_ptp = 1;	/* pushing on it: leave PTP mode enabled */
 int imt_motion_div = IMT_MOTION_DIV_DEFAULT;
 int imt_scroll_div = IMT_SCROLL_DIV_DEFAULT;
 int imt_scroll_invert = 0;
+int imt_scroll_mode = 1;		/* 0 wheel clicks, 1 smooth */
+int imt_smooth_speed = 100;		/* percent */
+int imt_tap = 1;
+int imt_drag = 1;
+int imt_tap_ms = IMT_TAP_MS_DEFAULT;
+int imt_tap_move = 0;			/* pad units, 0 = IMT_TAP_MOVE_MM */
+int imt_palm = 1;
+int imt_thumb = 1;
+int imt_thumb_zone = IMT_THUMB_ZONE_DEFAULT;
+int imt_thumb_move = 0;			/* pad units, 0 = IMT_THUMB_MOVE_MM */
+int imt_dwt = 1;
+int imt_dwt_ms = IMT_DWT_MS_DEFAULT;
+int imt_clickfinger = 1;
+
+/* Read-only copies of the pad geometry, for sysctl. */
+static int imt_ro_xmax, imt_ro_ymax, imt_ro_upmm;
 
 static struct sysctllog *imt_sysctllog;
 static struct imt_softc *imt_instance;	/* for the live mode toggle */
@@ -185,22 +247,71 @@ CFATTACH_DECL_NEW(imt, sizeof(struct imt_softc), imt_match, imt_attach,
     imt_detach, NULL);
 
 /*
+ * Return the physical length of the axis described by H in micrometres, or
+ * 0 if the descriptor does not give a length.
+ */
+static int
+imt_axis_um(const struct hid_item *h)
+{
+	int64_t len;
+	int e;
+
+	len = (int64_t)h->physical_maximum - h->physical_minimum;
+	if (len <= 0 || (h->unit & ~0xffU) != 0 || ((h->unit >> 4) & 0xf) != 1)
+		return 0;
+	switch (h->unit & 0xf) {
+	case 1:				/* SI linear: centimetres */
+		len *= 10000;
+		break;
+	case 3:				/* English linear: inches */
+		len *= 25400;
+		break;
+	default:
+		return 0;
+	}
+	/* The exponent is a signed four-bit value. */
+	e = (int)(h->unit_exponent & 0xf);
+	if (e > 7)
+		e -= 16;
+	for (; e < 0; e++)
+		len /= 10;
+	for (; e > 0; e--)
+		len *= 10;
+	if (len <= 0 || len > 1000000)
+		return 0;
+	return (int)len;
+}
+
+/*
  * Collect the per-contact item locations for one input report.  A Precision
  * Touchpad report is a repeating series of finger collections; each Tip
  * Switch starts a new one.
+ *
+ * Confidence comes before Tip Switch in the sample descriptor of Microsoft.
+ * A Confidence item without a Tip Switch before it in the same collection is
+ * therefore kept for the next contact.
  */
 static int
 imt_parse_input(struct imt_softc *sc, const void *desc, int dlen, uint8_t repid)
 {
 	struct imt_contact *c = NULL;
+	struct hid_location pending_conf;
 	struct hid_data *hd;
 	struct hid_item h;
-	int nslots = 0;
+	bool have_pending = false, fresh = true;
+	int nslots = 0, xum = 0, xrange, yrange;
 
+	memset(&pending_conf, 0, sizeof(pending_conf));
 	hd = hid_start_parse(desc, dlen, hid_input);
 	if (hd == NULL)
 		return 0;
 	while (hid_get_item(hd, &h)) {
+		if (h.kind == hid_collection || h.kind == hid_endcollection) {
+			/* The next items do not belong to the current contact. */
+			fresh = true;
+			have_pending = false;
+			continue;
+		}
 		if (h.kind != hid_input || h.report_ID != repid)
 			continue;
 		/* Padding carries stale usage labels; see imt_scan_features. */
@@ -212,8 +323,23 @@ imt_parse_input(struct imt_softc *sc, const void *desc, int dlen, uint8_t repid)
 				c = &sc->sc_contacts[nslots++];
 				c->loc_tip = h.loc;
 				c->valid = true;
+				if (have_pending) {
+					c->loc_conf = pending_conf;
+					c->have_conf = true;
+					have_pending = false;
+				}
+				fresh = false;
 			} else {
 				c = NULL;
+			}
+			break;
+		case HID_USAGE2(HUP_DIGITIZERS, HUD_CONFIDENCE):
+			if (c != NULL && !fresh && !c->have_conf) {
+				c->loc_conf = h.loc;
+				c->have_conf = true;
+			} else {
+				pending_conf = h.loc;
+				have_pending = true;
 			}
 			break;
 		case HID_USAGE2(HUP_DIGITIZERS, HUD_CONTACTID):
@@ -223,10 +349,19 @@ imt_parse_input(struct imt_softc *sc, const void *desc, int dlen, uint8_t repid)
 		case HID_USAGE2(HUP_GENERIC_DESKTOP, HUG_X):
 			if (c != NULL)
 				c->loc_x = h.loc;
+			if (c == &sc->sc_contacts[0]) {
+				sc->sc_xmin = h.logical_minimum;
+				sc->sc_xmax = h.logical_maximum;
+				xum = imt_axis_um(&h);
+			}
 			break;
 		case HID_USAGE2(HUP_GENERIC_DESKTOP, HUG_Y):
 			if (c != NULL)
 				c->loc_y = h.loc;
+			if (c == &sc->sc_contacts[0]) {
+				sc->sc_ymin = h.logical_minimum;
+				sc->sc_ymax = h.logical_maximum;
+			}
 			break;
 		case HID_USAGE2(HUP_DIGITIZERS, HUD_CONTACTCOUNT):
 			sc->sc_loc_count = h.loc;
@@ -246,6 +381,24 @@ imt_parse_input(struct imt_softc *sc, const void *desc, int dlen, uint8_t repid)
 	hid_end_parse(hd);
 
 	sc->sc_nslots = nslots;
+	sc->sc_have_conf = nslots > 0 && sc->sc_contacts[0].have_conf;
+
+	/*
+	 * The gesture distances in mm are converted to pad units with this
+	 * resolution.  A pad without a physical size is assumed to be
+	 * IMT_DEFAULT_WIDTH_MM wide.
+	 */
+	xrange = sc->sc_xmax - sc->sc_xmin;
+	yrange = sc->sc_ymax - sc->sc_ymin;
+	if (xum > 0 && xrange > 0)
+		sc->sc_upmm = (int)((int64_t)xrange * 1000 / xum);
+	else
+		sc->sc_upmm = xrange / IMT_DEFAULT_WIDTH_MM;
+	if (sc->sc_upmm < 1)
+		sc->sc_upmm = 1;
+	if (yrange <= 0)
+		sc->sc_ymin = sc->sc_ymax = 0;
+
 	return nslots > 0 && sc->sc_loc_count.size > 0;
 }
 
@@ -358,8 +511,73 @@ imt_sysctl_setup(void)
 	    imt_sysctl_kick, 0, NULL, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "debug",
-	    SYSCTL_DESCR("1 = log emitted scrolls, 2 = log every report"),
+	    SYSCTL_DESCR("1 = log scrolls and buttons, 2 = log every report"),
 	    NULL, 0, &imt_debug, 0, CTL_CREATE, CTL_EOL);
+
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "scroll_mode",
+	    SYSCTL_DESCR("0 = wheel clicks, 1 = smooth scroll events"),
+	    NULL, 0, &imt_scroll_mode, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "smooth_speed",
+	    SYSCTL_DESCR("speed of smooth scrolling in percent"),
+	    NULL, 0, &imt_smooth_speed, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "tap",
+	    SYSCTL_DESCR("1 = tap to click"),
+	    NULL, 0, &imt_tap, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "drag",
+	    SYSCTL_DESCR("1 = tap and drag, which delays single taps by tap_ms"),
+	    NULL, 0, &imt_drag, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "tap_ms",
+	    SYSCTL_DESCR("longest tap and tap and drag window in ms"),
+	    NULL, 0, &imt_tap_ms, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "tap_move",
+	    SYSCTL_DESCR("largest movement of a tap in pad units, 0 = 2 mm"),
+	    NULL, 0, &imt_tap_move, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "palm",
+	    SYSCTL_DESCR("1 = ignore contacts that the pad marks as palms"),
+	    NULL, 0, &imt_palm, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "thumb",
+	    SYSCTL_DESCR("1 = ignore thumbs resting in the bottom zone"),
+	    NULL, 0, &imt_thumb, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "thumb_zone",
+	    SYSCTL_DESCR("height of the bottom zone in percent, 1 to 99"),
+	    NULL, 0, &imt_thumb_zone, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "thumb_move",
+	    SYSCTL_DESCR("movement that makes a thumb a finger, 0 = 5 mm"),
+	    NULL, 0, &imt_thumb_move, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "dwt",
+	    SYSCTL_DESCR("1 = ignore touches that start while typing"),
+	    NULL, 0, &imt_dwt, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "dwt_ms",
+	    SYSCTL_DESCR("typing window after a key press in ms"),
+	    NULL, 0, &imt_dwt_ms, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "clickfinger",
+	    SYSCTL_DESCR("1 = 1, 2, 3 fingers click left, right, middle"),
+	    NULL, 0, &imt_clickfinger, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READONLY, CTLTYPE_INT, "xmax",
+	    SYSCTL_DESCR("logical maximum of X"),
+	    NULL, 0, &imt_ro_xmax, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READONLY, CTLTYPE_INT, "ymax",
+	    SYSCTL_DESCR("logical maximum of Y"),
+	    NULL, 0, &imt_ro_ymax, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READONLY, CTLTYPE_INT, "upmm",
+	    SYSCTL_DESCR("pad units per mm"),
+	    NULL, 0, &imt_ro_upmm, 0, CTL_CREATE, CTL_EOL);
 }
 
 /*
@@ -784,6 +1002,12 @@ imt_attach(device_t parent, device_t self, void *aux)
 	sc->sc_hdev.sc_parent = iha->parent;
 	sc->sc_hdev.sc_report_id = iha->reportid;
 
+	/* Set up first, so that detach can tear down after any early return. */
+	mutex_init(&sc->sc_glock, MUTEX_DEFAULT, IPL_TTY);
+	callout_init(&sc->sc_tap_ch, CALLOUT_MPSAFE);
+	callout_setfunc(&sc->sc_tap_ch, imt_tap_timeout, sc);
+	imtg_init(&sc->sc_gs);
+
 	ihidev_get_report_desc(iha->parent, &desc, &size);
 	sc->sc_desc = desc;
 	sc->sc_dlen = size;
@@ -808,13 +1032,19 @@ imt_attach(device_t parent, device_t self, void *aux)
 		    repid, sc->sc_hdev.sc_isize, sc->sc_cfg_rid,
 		    sc->sc_cfg_size);
 
-	aprint_normal(": %d contacts%s, two-finger scrolling\n",
-	    sc->sc_nslots, sc->sc_have_btn ? ", clickpad" : "");
+	aprint_normal(": %d contacts%s%s, two-finger scrolling\n",
+	    sc->sc_nslots, sc->sc_have_btn ? ", clickpad" : "",
+	    sc->sc_have_conf ? ", palm detection" : "");
+	aprint_verbose_dev(self, "x %d to %d, y %d to %d, %d units/mm\n",
+	    sc->sc_xmin, sc->sc_xmax, sc->sc_ymin, sc->sc_ymax, sc->sc_upmm);
 
 	if (!pmf_device_register(self, NULL, imt_resume))
 		aprint_error_dev(self, "couldn't establish power handler\n");
 
 	imt_instance = sc;
+	imt_ro_xmax = sc->sc_xmax;
+	imt_ro_ymax = sc->sc_ymax;
+	imt_ro_upmm = sc->sc_upmm;
 	imt_sysctl_setup();
 
 	a.accessops = &imt_accessops;
@@ -831,61 +1061,111 @@ imt_detach(device_t self, int flags)
 	if (sc->sc_wsmousedev != NULL)
 		error = config_detach(sc->sc_wsmousedev, flags);
 	pmf_device_deregister(self);
-	return error;
+	if (error != 0)
+		return error;
+
+	callout_halt(&sc->sc_tap_ch, NULL);
+	callout_destroy(&sc->sc_tap_ch);
+	mutex_destroy(&sc->sc_glock);
+	if (imt_instance == sc)
+		imt_instance = NULL;
+	return 0;
 }
 
-static void
-imt_emit(struct imt_softc *sc, uint32_t btn)
+/* Return the uptime in milliseconds.  The value wraps after 49 days. */
+static unsigned int
+imt_now_ms(void)
 {
-	int i, down = 0, x = 0, y = 0, dx, dy, s, sumx = 0, sumy = 0;
-	uint32_t ids = 0;
+	struct timeval tv;
 
-	/*
-	 * Contact Count covers the whole frame regardless of tip state, so a
-	 * record with the tip up is still part of it; it just is not a finger.
-	 */
-	for (i = 0; i < sc->sc_frame_n; i++) {
-		if (!sc->sc_frame[i].tip)
-			continue;
-		sumx += sc->sc_frame[i].x;
-		sumy += sc->sc_frame[i].y;
-		ids |= 1U << (sc->sc_frame[i].id & 31);
-		down++;
+	microuptime(&tv);
+	return (unsigned int)tv.tv_sec * 1000U +
+	    (unsigned int)(tv.tv_usec / 1000);
+}
+
+/*
+ * Return the time of the last key press on the clock of imt_now_ms().  NOW
+ * is the current value of that clock.  A key press older than a minute is
+ * reported as one minute old.
+ */
+static unsigned int
+imt_last_key_ms(unsigned int now)
+{
+	u_int age;
+
+	age = (u_int)getticks() - (u_int)wskbd_last_key_ticks;
+	if (age > (u_int)(60 * hz))
+		age = (u_int)(60 * hz);
+	return now - age * 1000U / (u_int)hz;
+}
+
+/* Fill CFG from the sysctl values and the pad geometry of SC. */
+static void
+imt_config(const struct imt_softc *sc, struct imtg_config *cfg)
+{
+	int zone, yrange;
+
+	cfg->tap = imt_tap != 0;
+	cfg->drag = imt_drag != 0;
+	cfg->tap_ms = imt_tap_ms;
+	cfg->tap_move = imt_tap_move > 0 ? imt_tap_move :
+	    IMT_TAP_MOVE_MM * sc->sc_upmm;
+	cfg->palm = imt_palm != 0;
+	cfg->thumb = imt_thumb != 0;
+	cfg->thumb_move = imt_thumb_move > 0 ? imt_thumb_move :
+	    IMT_THUMB_MOVE_MM * sc->sc_upmm;
+	cfg->dwt = imt_dwt != 0;
+	cfg->dwt_ms = imt_dwt_ms;
+	cfg->clickfinger = imt_clickfinger != 0;
+	cfg->jump_limit = IMT_JUMP_LIMIT;
+
+	/* A thumb_y of 0 switches the bottom zone off. */
+	zone = imt_thumb_zone;
+	yrange = sc->sc_ymax - sc->sc_ymin;
+	if (zone > 0 && zone < 100 && yrange > 0)
+		cfg->thumb_y = sc->sc_ymin + yrange * (100 - zone) / 100;
+	else
+		cfg->thumb_y = 0;
+}
+
+/*
+ * Arm or stop the tap callout for the timer actions in OUT.  sc_glock must
+ * be held, so that the callout matches the state of the engine.
+ */
+static void
+imt_apply_timers(struct imt_softc *sc, const struct imtg_out *out)
+{
+	const struct imtg_action *a;
+	int i;
+
+	KASSERT(mutex_owned(&sc->sc_glock));
+	for (i = 0; i < out->n; i++) {
+		a = &out->act[i];
+		if (a->type == IMTG_ACT_TIMER)
+			/* The callout gets one more tick, as mstohz() rounds down. */
+			callout_schedule(&sc->sc_tap_ch, mstohz(a->ms) + 1);
+		else if (a->type == IMTG_ACT_TIMER_CANCEL)
+			callout_stop(&sc->sc_tap_ch);
 	}
-	if (down > 0) {
-		x = sumx / down;
-		y = sumy / down;
+}
+
+/* Send the two-finger scroll motion DX, DY in pad units. */
+static void
+imt_scroll(struct imt_softc *sc, u_int btn, int dx, int dy)
+{
+	int z = 0, w = 0, sx, sy, num, den, speed;
+
+	if (imt_scroll_invert) {
+		dx = -dx;
+		dy = -dy;
 	}
 
-	/*
-	 * A delta only means anything between the same fingers.  An equal
-	 * finger count is not enough: one finger can lift while another lands
-	 * in the same frame, and the centroid then jumps.
-	 */
-	dx = dy = 0;
-	if (down > 0 && down == sc->sc_prev_down && ids == sc->sc_prev_ids) {
-		dx = x - sc->sc_prev_x;
-		dy = y - sc->sc_prev_y;
-		if (dx > IMT_JUMP_LIMIT || dx < -IMT_JUMP_LIMIT ||
-		    dy > IMT_JUMP_LIMIT || dy < -IMT_JUMP_LIMIT)
-			dx = dy = 0;
-	}
-
-	if (imt_debug > 1 && sc->sc_traced < 60) {
-		sc->sc_traced++;
-		printf("imt: frame n=%d down=%d x=%d y=%d dx=%d dy=%d btn=%u\n",
-		    sc->sc_frame_n, down, x, y, dx, dy, btn);
-	}
-
-	s = spltty();
-	if (down == 2) {
+	if (imt_scroll_mode == 0) {
 		/*
-		 * Two fingers: scroll on the wheel axes.  Accumulate the
-		 * remainder so a slow drag still scrolls instead of being
-		 * truncated away on every frame.
+		 * Wheel clicks.  Accumulate the remainder so a slow drag
+		 * still scrolls instead of being truncated away on every
+		 * frame.
 		 */
-		int z = 0, w = 0;
-
 		sc->sc_acc_y += dy;
 		sc->sc_acc_x += dx;
 		if (imt_scroll_div > 0) {
@@ -894,37 +1174,199 @@ imt_emit(struct imt_softc *sc, uint32_t btn)
 			sc->sc_acc_y -= z * imt_scroll_div;
 			sc->sc_acc_x -= w * imt_scroll_div;
 		}
-		if (imt_scroll_invert) {
-			z = -z;
-			w = -w;
-		}
-		if (z != 0 || w != 0 || btn != sc->sc_prev_btn) {
+		if (z != 0 || w != 0) {
 			if (imt_debug)
 				printf("imt: scroll z=%d w=%d\n", z, w);
 			wsmouse_input(sc->sc_wsmousedev, btn, 0, 0, z, w,
 			    WSMOUSE_INPUT_DELTA);
 		}
-	} else if (down == 1 || btn != sc->sc_prev_btn) {
-		/* One finger (or a button change): ordinary pointer motion. */
-		if (imt_motion_div > 0) {
-			dx /= imt_motion_div;
-			dy /= imt_motion_div;
+		return;
+	}
+
+	/* Smooth scrolling in tenths of a libinput scroll unit. */
+	speed = imt_smooth_speed;
+	if (speed < 1)
+		speed = 1;
+	if (speed > 1000)
+		speed = 1000;
+	num = IMT_SMOOTH_PER_MM * speed;
+	den = sc->sc_upmm * 100;
+	sc->sc_sacc_x += dx * num;
+	sc->sc_sacc_y += dy * num;
+	sx = sc->sc_sacc_x / den;
+	sy = sc->sc_sacc_y / den;
+	sc->sc_sacc_x -= sx * den;
+	sc->sc_sacc_y -= sy * den;
+	if (sx == 0 && sy == 0)
+		return;
+	if (sx > IMT_SMOOTH_MAX)
+		sx = IMT_SMOOTH_MAX;
+	if (sx < -IMT_SMOOTH_MAX)
+		sx = -IMT_SMOOTH_MAX;
+	if (sy > IMT_SMOOTH_MAX)
+		sy = IMT_SMOOTH_MAX;
+	if (sy < -IMT_SMOOTH_MAX)
+		sy = -IMT_SMOOTH_MAX;
+	if (imt_debug)
+		printf("imt: smooth scroll x=%d y=%d\n", sx, sy);
+	wsmouse_precision_scroll(sc->sc_wsmousedev, sx, sy);
+	sc->sc_smooth_sent = true;
+}
+
+/* End a two-finger scroll. */
+static void
+imt_scroll_stop(struct imt_softc *sc)
+{
+
+	sc->sc_acc_x = sc->sc_acc_y = 0;
+	sc->sc_sacc_x = sc->sc_sacc_y = 0;
+	if (!sc->sc_smooth_sent)
+		return;
+	if (imt_debug)
+		printf("imt: scroll stop\n");
+	wsmouse_precision_scroll_stop(sc->sc_wsmousedev);
+	sc->sc_smooth_sent = false;
+}
+
+/*
+ * Turn the actions in OUT into wsmouse calls.  The caller must not hold
+ * sc_glock.
+ */
+static void
+imt_apply(struct imt_softc *sc, const struct imtg_out *out)
+{
+	const struct imtg_action *a;
+	int i, s, dx, dy;
+
+	s = spltty();
+	for (i = 0; i < out->n; i++) {
+		a = &out->act[i];
+		switch (a->type) {
+		case IMTG_ACT_MOTION:
+			dx = a->dx;
+			dy = a->dy;
+			if (imt_motion_div > 0) {
+				dx /= imt_motion_div;
+				dy /= imt_motion_div;
+			}
+			/*
+			 * The Y axis of wsmouse grows upward.  The Y axis of
+			 * the pad grows downward.
+			 */
+			wsmouse_input(sc->sc_wsmousedev, a->buttons, dx, -dy,
+			    0, 0, WSMOUSE_INPUT_DELTA);
+			break;
+		case IMTG_ACT_BUTTONS:
+			if (imt_debug)
+				printf("imt: buttons 0x%x\n", a->buttons);
+			wsmouse_input(sc->sc_wsmousedev, a->buttons, 0, 0,
+			    0, 0, WSMOUSE_INPUT_DELTA);
+			break;
+		case IMTG_ACT_SCROLL:
+			imt_scroll(sc, a->buttons, a->dx, a->dy);
+			break;
+		case IMTG_ACT_SCROLL_STOP:
+			imt_scroll_stop(sc);
+			break;
+		default:
+			break;
 		}
-		if (down != 1)
-			dx = dy = 0;
-		/* wsmouse's Y grows upward; the pad's grows downward. */
-		wsmouse_input(sc->sc_wsmousedev, btn, dx, -dy, 0, 0,
-		    WSMOUSE_INPUT_DELTA);
 	}
 	splx(s);
 
-	if (down != sc->sc_prev_down || ids != sc->sc_prev_ids)
-		sc->sc_acc_x = sc->sc_acc_y = 0;
-	sc->sc_prev_ids = ids;
-	sc->sc_prev_x = x;
-	sc->sc_prev_y = y;
-	sc->sc_prev_down = down;
+	if (out->dropped != 0 && imt_debug)
+		printf("imt: %d gesture actions dropped\n", out->dropped);
+}
+
+/* Feed the assembled frame and the button state BTN to the engine. */
+static void
+imt_frame(struct imt_softc *sc, uint32_t btn)
+{
+	struct imtg_contact c[IMT_MAX_CONTACTS];
+	struct imtg_config cfg;
+	struct imtg_out out;
+	unsigned int now, key;
+	int i;
+
+	/*
+	 * Contact Count covers the whole frame regardless of the tip state.
+	 * A record with the tip up is part of the frame and marks a lift.
+	 */
+	for (i = 0; i < sc->sc_frame_n; i++) {
+		c[i].id = sc->sc_frame[i].id;
+		c[i].tip = sc->sc_frame[i].tip;
+		c[i].confidence = sc->sc_frame[i].conf;
+		c[i].x = sc->sc_frame[i].x;
+		c[i].y = sc->sc_frame[i].y;
+	}
+
+	if (imt_debug > 1 && sc->sc_traced < 60) {
+		sc->sc_traced++;
+		printf("imt: frame n=%d btn=%u", sc->sc_frame_n, btn);
+		for (i = 0; i < sc->sc_frame_n; i++)
+			printf(" [id %d tip %d conf %d %d,%d]", c[i].id,
+			    c[i].tip, c[i].confidence, c[i].x, c[i].y);
+		printf("\n");
+	}
+
+	imt_config(sc, &cfg);
+	now = imt_now_ms();
+	key = imt_last_key_ms(now);
+
+	mutex_enter(&sc->sc_glock);
+	if (!sc->sc_enabled) {
+		mutex_exit(&sc->sc_glock);
+		return;
+	}
+	imtg_frame(&sc->sc_gs, &cfg, c, sc->sc_frame_n, btn != 0, now, key,
+	    &out);
+	imt_apply_timers(sc, &out);
+	mutex_exit(&sc->sc_glock);
+
+	imt_apply(sc, &out);
 	sc->sc_prev_btn = btn;
+}
+
+/* Feed a button change that arrived without contacts to the engine. */
+static void
+imt_button(struct imt_softc *sc, uint32_t btn)
+{
+	struct imtg_config cfg;
+	struct imtg_out out;
+
+	imt_config(sc, &cfg);
+	mutex_enter(&sc->sc_glock);
+	if (!sc->sc_enabled) {
+		mutex_exit(&sc->sc_glock);
+		return;
+	}
+	imtg_button(&sc->sc_gs, &cfg, btn != 0, &out);
+	imt_apply_timers(sc, &out);
+	mutex_exit(&sc->sc_glock);
+
+	imt_apply(sc, &out);
+	sc->sc_prev_btn = btn;
+}
+
+/* The tap callout.  ARG is the softc. */
+static void
+imt_tap_timeout(void *arg)
+{
+	struct imt_softc *sc = arg;
+	struct imtg_config cfg;
+	struct imtg_out out;
+
+	imt_config(sc, &cfg);
+	mutex_enter(&sc->sc_glock);
+	if (!sc->sc_enabled) {
+		mutex_exit(&sc->sc_glock);
+		return;
+	}
+	imtg_timeout(&sc->sc_gs, &cfg, imt_now_ms(), &out);
+	imt_apply_timers(sc, &out);
+	mutex_exit(&sc->sc_glock);
+
+	imt_apply(sc, &out);
 }
 
 /*
@@ -982,7 +1424,7 @@ imt_intr(struct ihidev *addr, void *buf, u_int len)
 	} else if (sc->sc_frame_expect == 0) {
 		/* Physical clicks and releases can arrive without contacts. */
 		if (btn != sc->sc_prev_btn)
-			imt_emit(sc, btn);
+			imt_button(sc, btn);
 		return;
 	}
 
@@ -998,12 +1440,16 @@ imt_intr(struct ihidev *addr, void *buf, u_int len)
 		    (int)hid_get_udata(data, &sc->sc_contacts[i].loc_id) : 0;
 		f->x = (int)hid_get_udata(data, &sc->sc_contacts[i].loc_x);
 		f->y = (int)hid_get_udata(data, &sc->sc_contacts[i].loc_y);
+		/* Pads without Confidence report every contact as a finger. */
+		f->conf = sc->sc_contacts[i].have_conf ?
+		    (hid_get_udata(data, &sc->sc_contacts[i].loc_conf) ? 1 : 0) :
+		    1;
 	}
 
 	if (sc->sc_frame_n < sc->sc_frame_expect)
 		return;		/* wait for the rest of the frame */
 
-	imt_emit(sc, btn);
+	imt_frame(sc, btn);
 	sc->sc_frame_n = 0;
 	sc->sc_frame_expect = 0;
 }
@@ -1031,12 +1477,16 @@ imt_enable(void *v)
 		ihidev_close(&sc->sc_hdev);
 		return error;
 	}
-	sc->sc_prev_down = 0;
 	sc->sc_prev_btn = 0;
-	sc->sc_prev_ids = 0;
 	sc->sc_frame_n = 0;
 	sc->sc_frame_expect = 0;
+	sc->sc_acc_x = sc->sc_acc_y = 0;
+	sc->sc_sacc_x = sc->sc_sacc_y = 0;
+	sc->sc_smooth_sent = false;
+	mutex_enter(&sc->sc_glock);
+	imtg_init(&sc->sc_gs);
 	sc->sc_enabled = true;
+	mutex_exit(&sc->sc_glock);
 	return 0;
 }
 
@@ -1047,7 +1497,14 @@ imt_disable(void *v)
 
 	if (!sc->sc_enabled)
 		return;
+	/*
+	 * The engine only arms the callout while sc_enabled is set and
+	 * sc_glock is held, so the callout is idle after the halt.
+	 */
+	mutex_enter(&sc->sc_glock);
 	sc->sc_enabled = false;
+	mutex_exit(&sc->sc_glock);
+	callout_halt(&sc->sc_tap_ch, NULL);
 	ihidev_close(&sc->sc_hdev);
 }
 

@@ -285,3 +285,84 @@ hardware and the caller decides whether it matters.
 =machdep.imt.kick= is kept deliberately: it powers the device on, resets it
 and re-runs the handshake, which is the fastest way to tell a wedged pad from
 a driver bug without rebooting.
+
+* Gestures (2026-12-29)
+
+The gestures are decided by a separate engine in =kernel/dev/i2c/imt_gesture.c=.
+The engine is plain C, so it is tested in userland with
+=kernel/dev/i2c/tests/imt_gesture_test.c= (=make test= in that directory).
+=imt.c= parses the reports, feeds every assembled frame to the engine and turns
+the actions of the engine into wsmouse calls.
+
+** What the gestures do
+
+- One finger moves the pointer.
+- Two fingers scroll.  In scroll mode 1 the scroll is sent as
+  =WSCONS_EVENT_[HV]SCROLL= events proportional to the movement.  The scroll
+  ends if the fingers lift or the finger count changes.  A pair of zero events
+  marks the end.  The libopeninput patch
+  =userland/libopeninput/patch-zzz-src_wscons.c-finger-scroll= turns these
+  events into finger scrolling, and the zero events become
+  =wl_pointer.axis_stop=.  Firefox uses that event for kinetic scrolling.
+- A tap with one finger clicks left.  The click is sent after =tap_ms=, because
+  a touch within =tap_ms= after the tap starts a drag.  The left button is held
+  until that finger lifts.  A quick second tap gives a double click instead.
+- A tap with two fingers clicks right, and a tap with three fingers clicks
+  middle.  These clicks are sent at once.
+- The button of a physical click is chosen by the number of fingers on the pad:
+  one for left, two for right, three or more for middle.  The button is kept
+  until the release.
+- Contacts with Confidence 0 are palms.  A palm is ignored until it lifts.
+- A touch that lands in the bottom zone and does not move is a thumb.  The
+  thumb is ignored if a finger is down that landed more than 150 ms before or
+  after it.  Two fingers that land together near the bottom edge therefore
+  still scroll.
+- A touch that starts within =dwt_ms= of a key press is ignored until it lifts.
+  Modifier keys do not count, because a held modifier repeats in raw mode.
+  wskbd records the time of the last key press in =wskbd_last_key_ticks=.
+
+** Sysctls
+
+All gesture sysctls are under =machdep.imt= and apply at once.
+
+| sysctl          | default | meaning                                              |
+|-----------------+---------+------------------------------------------------------|
+| =scroll_mode=   |       1 | 0 = wheel clicks on z/w, 1 = smooth scroll events    |
+| =smooth_speed=  |     100 | speed of smooth scrolling in percent                 |
+| =scroll_div=    |     100 | pad units per wheel click in scroll mode 0           |
+| =scroll_invert= |       0 | reverse the scroll direction in both modes           |
+| =tap=           |       1 | tap to click                                         |
+| =drag=          |       1 | tap and drag, which delays single taps by =tap_ms=   |
+| =tap_ms=        |     180 | longest tap and the tap and drag window, in ms       |
+| =tap_move=      |       0 | largest movement of a tap in pad units, 0 = 2 mm     |
+| =palm=          |       1 | ignore contacts with Confidence 0                    |
+| =thumb=         |       1 | ignore resting thumbs in the bottom zone             |
+| =thumb_zone=    |      15 | height of the bottom zone in percent                 |
+| =thumb_move=    |       0 | movement that makes a thumb a finger, 0 = 5 mm       |
+| =dwt=           |       1 | ignore touches that start while typing               |
+| =dwt_ms=        |     300 | typing window after a key press, in ms               |
+| =clickfinger=   |       1 | the finger count sets the button of a physical click |
+| =xmax=, =ymax=  |    (RO) | logical maximum of X and Y from the descriptor       |
+| =upmm=          |    (RO) | pad units per mm                                     |
+
+The resolution =upmm= comes from the physical size in the descriptor.  If the
+descriptor gives no size, the pad is assumed to be 100 mm wide.  Smooth
+scrolling at 100 % sends about 12 libinput units for each mm of finger travel.
+This is close to the scroll speed of libinput for touchpads on Linux.
+
+** Not tested on the hardware
+
+The engine passes its userland test, and the kernel files compile with the
+kernel warning flags.  Nothing has run on the Nano yet.  These points need a
+check on the hardware:
+
+1. The attach line should contain "palm detection".  If it does not, the
+   descriptor has no Confidence usage where the parser looks for it.
+2. =sysctl machdep.imt.xmax machdep.imt.ymax machdep.imt.upmm= should show
+   plausible values.  A wrong =upmm= makes the tap, thumb and scroll distances
+   wrong.
+3. Taps, double taps, tap and drag and the clickfinger buttons.
+4. Smooth scrolling and kinetic scrolling in Firefox, with the libopeninput
+   patch installed.  The speed may need a change of =smooth_speed=.
+5. Palm rejection.  It only works if the pad sets Confidence to 0 for palms.
+6. Disable while typing on the internal keyboard.

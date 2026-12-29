@@ -1,0 +1,588 @@
+/*
+ * A userland test of the imt(4) gesture engine.
+ *
+ * Build and run it with the Makefile in this directory, or by hand:
+ *
+ *	cc -Wall -Wextra -Werror -I.. -o imt_gesture_test \
+ *	    imt_gesture_test.c ../imt_gesture.c && ./imt_gesture_test
+ *
+ * Every step feeds the engine one frame, one button change or one timeout
+ * and compares the actions with an expected log.  The log contains one word
+ * per action:
+ *
+ *	M<dx>,<dy>	pointer motion
+ *	B<mask>		button state in hex (1 left, 2 middle, 4 right)
+ *	S<dx>,<dy>	scroll motion
+ *	X		scroll stop
+ *	T<ms>		timer request
+ *	C		timer cancel
+ */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "imt_gesture.h"
+
+static struct imtg_config cfg;
+static struct imtg_state g;
+static unsigned int last_key;
+static int failures, checks;
+
+/* Fill CFG with the defaults that the driver uses for a 30 units/mm pad. */
+static void
+default_config(void)
+{
+
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.tap = 1;
+	cfg.drag = 1;
+	cfg.tap_ms = 180;
+	cfg.tap_move = 60;
+	cfg.palm = 1;
+	cfg.thumb = 1;
+	cfg.thumb_y = 1700;
+	cfg.thumb_move = 150;
+	cfg.dwt = 1;
+	cfg.dwt_ms = 300;
+	cfg.clickfinger = 1;
+	cfg.jump_limit = 400;
+}
+
+/* Start a test with a fresh engine and no recent key press. */
+static void
+reset(void)
+{
+
+	default_config();
+	imtg_init(&g);
+	last_key = 0;
+}
+
+/* Format the actions of OUT as a log in BUF. */
+static const char *
+format(const struct imtg_out *out)
+{
+	static char buf[512];
+	const struct imtg_action *a;
+	size_t len = 0;
+	int i;
+
+	buf[0] = '\0';
+	for (i = 0; i < out->n; i++) {
+		a = &out->act[i];
+		if (len > 0)
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len, " ");
+		switch (a->type) {
+		case IMTG_ACT_MOTION:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "M%d,%d", a->dx, a->dy);
+			break;
+		case IMTG_ACT_BUTTONS:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "B%x", a->buttons);
+			break;
+		case IMTG_ACT_SCROLL:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "S%d,%d", a->dx, a->dy);
+			break;
+		case IMTG_ACT_SCROLL_STOP:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "X");
+			break;
+		case IMTG_ACT_TIMER:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "T%d", a->ms);
+			break;
+		case IMTG_ACT_TIMER_CANCEL:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "C");
+			break;
+		default:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "?%d", a->type);
+			break;
+		}
+	}
+	if (out->dropped)
+		snprintf(buf + len, sizeof(buf) - len, " DROPPED%d",
+		    out->dropped);
+	return buf;
+}
+
+static void
+expect(const char *what, const char *got, const char *want)
+{
+
+	checks++;
+	if (strcmp(got, want) == 0)
+		return;
+	failures++;
+	printf("FAIL %s: got \"%s\", want \"%s\"\n", what, got, want);
+}
+
+/*
+ * Feed a frame at time NOW with the physical button state BUTTON.  The
+ * variable arguments are N contacts, each given as id, confidence, x and y.
+ * Contacts that are missing from the frame have lifted.
+ */
+static const char *
+frame(unsigned int now, int button, int n, ...)
+{
+	struct imtg_contact c[IMTG_MAX_TOUCHES];
+	struct imtg_out out;
+	va_list ap;
+	int i;
+
+	va_start(ap, n);
+	for (i = 0; i < n; i++) {
+		c[i].id = va_arg(ap, int);
+		c[i].confidence = va_arg(ap, int);
+		c[i].x = va_arg(ap, int);
+		c[i].y = va_arg(ap, int);
+		c[i].tip = 1;
+	}
+	va_end(ap);
+	imtg_frame(&g, &cfg, c, n, button, now, last_key, &out);
+	return format(&out);
+}
+
+/* Feed a frame at time NOW that reports the lift of contact ID. */
+static const char *
+lift(unsigned int now, int id)
+{
+	struct imtg_contact c;
+	struct imtg_out out;
+
+	c.id = id;
+	c.tip = 0;
+	c.confidence = 1;
+	c.x = c.y = 0;
+	imtg_frame(&g, &cfg, &c, 1, 0, now, last_key, &out);
+	return format(&out);
+}
+
+static const char *
+timeout(unsigned int now)
+{
+	struct imtg_out out;
+
+	imtg_timeout(&g, &cfg, now, &out);
+	return format(&out);
+}
+
+static const char *
+button(int b)
+{
+	struct imtg_out out;
+
+	imtg_button(&g, &cfg, b, &out);
+	return format(&out);
+}
+
+/* Test that one moving finger moves the pointer and does not tap. */
+static void
+test_one_finger_move(void)
+{
+
+	reset();
+	expect("move land", frame(1000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("move 1", frame(1010, 0, 1, 0, 1, 1010, 1005), "M10,5");
+	expect("move 2", frame(1020, 0, 1, 0, 1, 1030, 1015), "M20,10");
+	expect("move 3", frame(1030, 0, 1, 0, 1, 1100, 1015), "M70,0");
+	expect("move jump", frame(1040, 0, 1, 0, 1, 1600, 1015), "");
+	expect("move lift", lift(1050, 0), "");
+	expect("move no timer", timeout(1300), "");
+}
+
+/* Test that a single tap clicks after the timeout. */
+static void
+test_single_tap(void)
+{
+
+	reset();
+	expect("tap land", frame(2000, 0, 1, 1, 1, 1000, 1000), "");
+	expect("tap jitter", frame(2010, 0, 1, 1, 1, 1002, 1001), "M2,1");
+	expect("tap lift", lift(2080, 1), "T180");
+	expect("tap early timeout", timeout(2200), "T60");
+	expect("tap timeout", timeout(2255), "B1 B0");
+	expect("tap no second click", timeout(2500), "");
+}
+
+/* Test that a single tap clicks at once if tap and drag is off. */
+static void
+test_single_tap_no_drag(void)
+{
+
+	reset();
+	cfg.drag = 0;
+	expect("nodrag land", frame(2600, 0, 1, 1, 1, 1000, 1000), "");
+	expect("nodrag lift", lift(2650, 1), "B1 B0");
+}
+
+/* Test that two quick taps give two clicks at the second lift. */
+static void
+test_double_tap(void)
+{
+
+	reset();
+	expect("dbl land 1", frame(3000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("dbl lift 1", lift(3060, 0), "T180");
+	expect("dbl land 2", frame(3150, 0, 1, 2, 1, 1005, 1000), "B1 T180");
+	expect("dbl lift 2", lift(3210, 2), "C B0 B1 B0");
+	expect("dbl no timeout", timeout(3400), "");
+}
+
+/* Test that a moving touch after a tap drags with the left button. */
+static void
+test_tap_and_drag(void)
+{
+
+	reset();
+	expect("drag tap", frame(4000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("drag tap lift", lift(4060, 0), "T180");
+	expect("drag land", frame(4150, 0, 1, 3, 1, 1000, 1000), "B1 T180");
+	expect("drag move 1", frame(4160, 0, 1, 3, 1, 1100, 1000), "C M100,0");
+	expect("drag move 2", frame(4170, 0, 1, 3, 1, 1200, 1050), "M100,50");
+	expect("drag lift", lift(4500, 3), "B0");
+
+	/* A touch held past the timeout also drags. */
+	expect("hold tap", frame(5000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("hold tap lift", lift(5060, 0), "T180");
+	expect("hold land", frame(5150, 0, 1, 0, 1, 1000, 1000), "B1 T180");
+	expect("hold timeout", timeout(5330), "");
+	expect("hold still", frame(5400, 0, 1, 0, 1, 1001, 1000), "M1,0");
+	expect("hold lift", lift(5600, 0), "B0");
+}
+
+/* Test that two- and three-finger taps click right and middle. */
+static void
+test_multi_finger_taps(void)
+{
+
+	reset();
+	expect("2fg land", frame(6000, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300, 1000),
+	    "");
+	expect("2fg lift", frame(6080, 0, 0), "B4 B0");
+
+	expect("3fg land", frame(7000, 0, 3, 0, 1, 1000, 1000, 1, 1, 1300, 1000,
+	    2, 1, 1600, 1000), "");
+	expect("3fg lift", frame(7090, 0, 0), "B2 B0");
+
+	/* Fingers that land and lift one after another. */
+	expect("stag 1", frame(7500, 0, 1, 0, 1, 1000, 1000), "");
+	expect("stag 2", frame(7530, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300, 1000),
+	    "");
+	expect("stag 3", frame(7600, 0, 1, 1, 1, 1300, 1000), "");
+	expect("stag 4", frame(7620, 0, 0), "B4 B0");
+}
+
+/* Test that two fingers scroll and that the scroll ends with a stop. */
+static void
+test_two_finger_scroll(void)
+{
+
+	reset();
+	expect("scroll land", frame(8000, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "");
+	expect("scroll 1", frame(8010, 0, 2, 0, 1, 1000, 1020, 1, 1, 1300,
+	    1020), "S0,20");
+	expect("scroll 2", frame(8020, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
+	    1040), "S0,20");
+	expect("scroll 3", frame(8030, 0, 2, 0, 1, 1010, 1080, 1, 1, 1310,
+	    1080), "S10,40");
+	expect("scroll lift", frame(8100, 0, 0), "X");
+
+	/* A change of the finger count ends the scroll too. */
+	expect("scroll2 land", frame(8200, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "");
+	expect("scroll2 1", frame(8210, 0, 2, 0, 1, 1000, 1100, 1, 1, 1300,
+	    1100), "S0,100");
+	expect("scroll2 one up", frame(8220, 0, 1, 0, 1, 1000, 1100), "X");
+	expect("scroll2 rest", frame(8225, 0, 1, 0, 1, 1000, 1100), "");
+	expect("scroll2 move", frame(8230, 0, 1, 0, 1, 1000, 1110), "M0,10");
+	expect("scroll2 lift", frame(8240, 0, 0), "");
+
+	/* A finger that turns into a palm ends the scroll. */
+	expect("scroll3 land", frame(8250, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "");
+	expect("scroll3 1", frame(8260, 0, 2, 0, 1, 1000, 1100, 1, 1, 1300,
+	    1100), "S0,100");
+	expect("scroll3 palm", frame(8270, 0, 2, 0, 1, 1000, 1110, 1, 0, 1300,
+	    1110), "X");
+	expect("scroll3 move", frame(8280, 0, 2, 0, 1, 1000, 1120, 1, 1, 1300,
+	    1120), "M0,10");
+	expect("scroll3 lift", frame(8290, 0, 0), "");
+
+	/* A two-finger tap without motion sends no stop. */
+	expect("nostop land", frame(8300, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "");
+	expect("nostop lift", frame(8350, 0, 0), "B4 B0");
+}
+
+/* Test that palms are ignored until they lift. */
+static void
+test_palm(void)
+{
+
+	reset();
+	expect("palm land", frame(9000, 0, 1, 0, 0, 1000, 1000), "");
+	expect("palm move", frame(9010, 0, 1, 0, 0, 1100, 1000), "");
+	expect("palm confident", frame(9020, 0, 1, 0, 1, 1200, 1000), "");
+	expect("palm lift", frame(9050, 0, 0), "");
+	expect("palm no tap", timeout(9300), "");
+
+	/* A palm next to a moving finger: motion, not scrolling. */
+	expect("palm+f land", frame(9100, 0, 2, 0, 0, 500, 500, 1, 1, 1500,
+	    1000), "");
+	expect("palm+f 1", frame(9110, 0, 2, 0, 0, 520, 500, 1, 1, 1530, 1000),
+	    "M30,0");
+	expect("palm+f 2", frame(9120, 0, 2, 0, 0, 540, 500, 1, 1, 1560, 1000),
+	    "M30,0");
+	expect("palm+f 3", frame(9130, 0, 2, 0, 0, 560, 500, 1, 1, 1590, 1000),
+	    "M30,0");
+	expect("palm+f lift", frame(9150, 0, 0), "");
+
+	/* A quick palm touch is not a tap. */
+	expect("palm tap land", frame(9200, 0, 1, 0, 0, 1000, 1000), "");
+	expect("palm tap lift", frame(9250, 0, 0), "");
+
+	/* Palm rejection can be switched off. */
+	cfg.palm = 0;
+	expect("nopalm land", frame(9400, 0, 1, 0, 0, 1000, 1000), "");
+	expect("nopalm move", frame(9410, 0, 1, 0, 0, 1100, 1000), "M100,0");
+	expect("nopalm lift", frame(9420, 0, 0), "");
+}
+
+/* Test that a thumb resting in the bottom zone does not turn motion into
+ * scrolling and does not block taps. */
+static void
+test_thumb(void)
+{
+
+	reset();
+	expect("thumb land", frame(10000, 0, 1, 0, 1, 1000, 1900), "");
+	expect("thumb+f land", frame(10500, 0, 2, 0, 1, 1000, 1900, 1, 1, 1000,
+	    1000), "");
+	expect("thumb+f 1", frame(10510, 0, 2, 0, 1, 1000, 1900, 1, 1, 1020,
+	    1000), "M20,0");
+	expect("thumb+f 2", frame(10520, 0, 2, 0, 1, 1001, 1901, 1, 1, 1040,
+	    1010), "M20,10");
+	expect("thumb+f 3", frame(10530, 0, 2, 0, 1, 1001, 1901, 1, 1, 1080,
+	    1010), "M40,0");
+	expect("thumb+f lift f", frame(10600, 0, 1, 0, 1, 1001, 1901), "");
+	expect("thumb lift", frame(10700, 0, 0), "");
+
+	/* A tap next to a resting thumb is a one-finger tap. */
+	expect("thumb2 land", frame(11000, 0, 1, 0, 1, 1000, 1900), "");
+	expect("thumb2 rest", frame(11200, 0, 1, 0, 1, 1000, 1900), "");
+	expect("thumb2 tap", frame(11300, 0, 2, 0, 1, 1000, 1900, 1, 1, 1000,
+	    1000), "");
+	expect("thumb2 tap lift", frame(11360, 0, 1, 0, 1, 1000, 1900), "T180");
+	expect("thumb2 timeout", timeout(11540), "B1 B0");
+	expect("thumb2 lift", frame(11700, 0, 0), "");
+
+	/* Two fingers that land together near the bottom edge scroll. */
+	expect("low scroll land", frame(11800, 0, 2, 0, 1, 1000, 1750, 1, 1,
+	    1300, 1750), "");
+	expect("low scroll 1", frame(11810, 0, 2, 0, 1, 1000, 1730, 1, 1, 1300,
+	    1730), "S0,-20");
+	expect("low scroll lift", frame(11850, 0, 0), "X B4 B0");
+}
+
+/* Test that touches which start while typing are ignored until they lift. */
+static void
+test_typing(void)
+{
+
+	reset();
+	last_key = 12000;
+	expect("dwt land", frame(12100, 0, 1, 0, 1, 1000, 1000), "");
+	expect("dwt move", frame(12110, 0, 1, 0, 1, 1050, 1000), "");
+	expect("dwt late move", frame(12500, 0, 1, 0, 1, 1100, 1000), "");
+	expect("dwt lift", frame(12510, 0, 0), "");
+	last_key = 12450;
+	expect("dwt quick tap", frame(12520, 0, 1, 0, 1, 1000, 1000), "");
+	expect("dwt quick tap lift", frame(12560, 0, 0), "");
+	expect("dwt after land", frame(12800, 0, 1, 1, 1, 1000, 1000), "");
+	expect("dwt after move", frame(12810, 0, 1, 1, 1, 1030, 1000), "M30,0");
+	expect("dwt after move 2", frame(12820, 0, 1, 1, 1, 1100, 1000),
+	    "M70,0");
+	expect("dwt after lift", frame(12830, 0, 0), "");
+
+	/* Physical clicks pass during the typing window. */
+	last_key = 13000;
+	expect("dwt click land", frame(13100, 0, 1, 0, 1, 1000, 1000), "");
+	expect("dwt click press", frame(13110, 1, 1, 0, 1, 1000, 1000), "B1");
+	expect("dwt click release", frame(13150, 0, 1, 0, 1, 1000, 1000), "B0");
+	expect("dwt click lift", frame(13160, 0, 0), "");
+
+	/* Disable while typing can be switched off. */
+	cfg.dwt = 0;
+	last_key = 13500;
+	expect("nodwt land", frame(13600, 0, 1, 0, 1, 1000, 1000), "");
+	expect("nodwt move", frame(13610, 0, 1, 0, 1, 1100, 1000), "M100,0");
+	expect("nodwt lift", frame(13620, 0, 0), "");
+}
+
+/* Test that the finger count chooses the button of a physical click. */
+static void
+test_clickfinger(void)
+{
+
+	reset();
+	expect("cf1 land", frame(14000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("cf1 press", frame(14010, 1, 1, 0, 1, 1000, 1000), "B1");
+	expect("cf1 release", frame(14100, 0, 1, 0, 1, 1000, 1000), "B0");
+	expect("cf1 lift", frame(14110, 0, 0), "");
+
+	expect("cf2 land", frame(15000, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "");
+	expect("cf2 press", frame(15010, 1, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "B4");
+	expect("cf2 one up", frame(15050, 1, 1, 0, 1, 1000, 1000), "");
+	expect("cf2 release", frame(15100, 0, 1, 0, 1, 1000, 1000), "B0");
+	expect("cf2 lift", frame(15110, 0, 0), "");
+
+	expect("cf3 land", frame(16000, 0, 3, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000, 2, 1, 1600, 1000), "");
+	expect("cf3 press", frame(16010, 1, 3, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000, 2, 1, 1600, 1000), "B2");
+	expect("cf3 release", frame(16100, 0, 3, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000, 2, 1, 1600, 1000), "B0");
+	expect("cf3 lift", frame(16110, 0, 0), "");
+
+	/* A button change that arrives without contacts. */
+	expect("btn land", frame(17000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("btn press", button(1), "B1");
+	expect("btn release", button(0), "B0");
+	expect("btn lift", frame(17100, 0, 0), "");
+
+	/* A thumb that rests and presses beside a finger is not counted. */
+	expect("cft land", frame(18000, 0, 1, 0, 1, 1000, 1900), "");
+	expect("cft finger", frame(18500, 0, 2, 0, 1, 1000, 1900, 1, 1, 1000,
+	    1000), "");
+	expect("cft press", frame(18510, 1, 2, 0, 1, 1000, 1900, 1, 1, 1000,
+	    1000), "B1");
+	expect("cft release", frame(18600, 0, 2, 0, 1, 1000, 1900, 1, 1, 1000,
+	    1000), "B0");
+	expect("cft lift", frame(18700, 0, 0), "");
+
+	/* Clickfinger can be switched off. */
+	cfg.clickfinger = 0;
+	expect("nocf land", frame(19000, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "");
+	expect("nocf press", frame(19010, 1, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "B1");
+	expect("nocf release", frame(19100, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
+	    1000), "B0");
+	expect("nocf lift", frame(19110, 0, 0), "");
+}
+
+/* Test that a physical click sends a pending tap click first. */
+static void
+test_click_after_tap(void)
+{
+
+	reset();
+	expect("cat land", frame(20000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("cat lift", lift(20050, 0), "T180");
+	expect("cat press", button(1), "C B1 B0 B1");
+	expect("cat release", button(0), "B0");
+	expect("cat no timeout", timeout(20300), "");
+}
+
+/* Test that switching tapping off releases a held drag. */
+static void
+test_tap_off(void)
+{
+
+	reset();
+	expect("off land", frame(21000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("off lift", lift(21050, 0), "T180");
+	expect("off land 2", frame(21100, 0, 1, 0, 1, 1000, 1000), "B1 T180");
+	cfg.tap = 0;
+	expect("off frame", frame(21110, 0, 1, 0, 1, 1000, 1000), "B0 C");
+	expect("off lift 2", frame(21150, 0, 0), "");
+	expect("off tap land", frame(21200, 0, 1, 0, 1, 1000, 1000), "");
+	expect("off tap lift", frame(21250, 0, 0), "");
+}
+
+/* Test that a held finger is not a tap. */
+static void
+test_hold(void)
+{
+
+	reset();
+	expect("hold land", frame(22000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("hold still", frame(22100, 0, 1, 0, 1, 1000, 1000), "");
+	expect("hold lift", frame(22300, 0, 0), "");
+}
+
+/* Test that a lift and a new touch in the same frame are both handled. */
+static void
+test_same_frame(void)
+{
+
+	reset();
+	expect("same land", frame(23000, 0, 1, 0, 1, 1000, 1000), "");
+	expect("same swap", frame(23060, 0, 1, 1, 1, 1500, 1000),
+	    "T180 B1 T180");
+	expect("same lift", frame(23100, 0, 0), "C B0 B1 B0");
+
+	/* A thumb that rests without frames does not block the next tap. */
+	expect("quiet thumb", frame(24000, 0, 1, 0, 1, 1000, 1900), "");
+	expect("quiet tap", frame(24500, 0, 2, 0, 1, 1000, 1900, 1, 1, 1000,
+	    1000), "");
+	expect("quiet tap lift", frame(24550, 0, 1, 0, 1, 1000, 1900), "T180");
+	expect("quiet timeout", timeout(24730), "B1 B0");
+	expect("quiet lift", frame(24800, 0, 0), "");
+
+	/* A palm does not count for clickfinger. */
+	expect("cfp land", frame(25000, 0, 2, 0, 0, 500, 500, 1, 1, 1000, 1000),
+	    "");
+	expect("cfp press", frame(25010, 1, 2, 0, 0, 500, 500, 1, 1, 1000,
+	    1000), "B1");
+	expect("cfp release", frame(25100, 0, 2, 0, 0, 500, 500, 1, 1, 1000,
+	    1000), "B0");
+	expect("cfp lift", frame(25110, 0, 0), "");
+}
+
+/* Test that the times wrap around the end of the unsigned range. */
+static void
+test_wrap(void)
+{
+
+	reset();
+	last_key = 0xffffff00u;
+	expect("wrap land", frame(0xffffff80u, 0, 1, 0, 1, 1000, 1000), "");
+	expect("wrap lift", frame(0xffffffc0u, 0, 0), "");
+	expect("wrap land 2", frame(0x00000100u, 0, 1, 0, 1, 1000, 1000), "");
+	expect("wrap lift 2", frame(0x00000140u, 0, 0), "T180");
+	expect("wrap timeout", timeout(0x000001f8u), "B1 B0");
+}
+
+int
+main(void)
+{
+
+	test_one_finger_move();
+	test_single_tap();
+	test_single_tap_no_drag();
+	test_double_tap();
+	test_tap_and_drag();
+	test_multi_finger_taps();
+	test_two_finger_scroll();
+	test_palm();
+	test_thumb();
+	test_typing();
+	test_clickfinger();
+	test_click_after_tap();
+	test_tap_off();
+	test_hold();
+	test_same_frame();
+	test_wrap();
+
+	printf("%d checks, %d failures\n", checks, failures);
+	return failures != 0;
+}

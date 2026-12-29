@@ -337,6 +337,7 @@ file	dev/i2c/ims.c				ims
 device	imt: hid, wsmousedev
 attach	imt at ihidbus
 file	dev/i2c/imt.c				imt
+file	dev/i2c/imt_gesture.c			imt
 
 # HID keyboard
 device	ikbd: hid, hidkbd, wskbddev
