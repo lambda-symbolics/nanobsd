@@ -277,6 +277,12 @@ struct acpidisp_brctl {
 	 * (acpidisp_get_brightness)
 	 */
 	bool		bc_bqc_broken;
+
+	/*
+	 * LISPBSD: the last level was set by the function registered with
+	 * acpidisp_register_backlight, not by _BCM.
+	 */
+	bool		bc_native;
 };
 
 /*
@@ -462,6 +468,79 @@ acpidisp_notify(ACPI_HANDLE handle, uint32_t notify)
 		(*adn->adn_func)(handle, notify, adn->adn_cookie);
 	}
 	pserialize_read_exit(s);
+}
+
+/*
+ * LISPBSD: backlight control by the display driver -- used by i915
+ *
+ * The level of a brightness request is passed to the display driver
+ * instead of _BCM.  _BCM asks the display driver for the level through the
+ * ASLE mailbox of the firmware.  The firmware also writes its own levels
+ * there, for example a stored level when the charger is connected or
+ * removed.  A display driver that registers a function can ignore the
+ * mailbox, so that only the levels of the OS are shown.
+ */
+
+static struct {
+	kmutex_t	lock;
+	int		(*func)(void *, uint8_t);
+	void		*cookie;
+} acpidisp_backlight;
+
+/*
+ * Register FUNC to set the backlight instead of _BCM.  FUNC takes COOKIE
+ * and a level from 0 to 100.  It returns 0, or an error number if the level
+ * was not set.  Returns 0, or EBUSY if another function is registered.
+ */
+int
+acpidisp_register_backlight(int (*func)(void *, uint8_t), void *cookie)
+{
+	int error = 0;
+
+	mutex_enter(&acpidisp_backlight.lock);
+	if (acpidisp_backlight.func != NULL) {
+		error = EBUSY;
+	} else {
+		acpidisp_backlight.func = func;
+		acpidisp_backlight.cookie = cookie;
+	}
+	mutex_exit(&acpidisp_backlight.lock);
+
+	return error;
+}
+
+/*
+ * Remove the function registered with COOKIE.  After the return, the
+ * function does not run and is not called again.
+ */
+void
+acpidisp_deregister_backlight(void *cookie)
+{
+
+	mutex_enter(&acpidisp_backlight.lock);
+	if (acpidisp_backlight.cookie == cookie) {
+		acpidisp_backlight.func = NULL;
+		acpidisp_backlight.cookie = NULL;
+	}
+	mutex_exit(&acpidisp_backlight.lock);
+}
+
+/*
+ * Set the backlight to VALUE with the registered function.  Returns 0,
+ * ENODEV if no function is registered, or the error of the function.
+ */
+static int
+acpidisp_backlight_set(uint8_t value)
+{
+	int error = ENODEV;
+
+	mutex_enter(&acpidisp_backlight.lock);
+	if (acpidisp_backlight.func != NULL)
+		error = (*acpidisp_backlight.func)(acpidisp_backlight.cookie,
+		    value);
+	mutex_exit(&acpidisp_backlight.lock);
+
+	return error;
 }
 
 /*
@@ -1890,6 +1969,12 @@ acpidisp_get_brightness(const struct acpidisp_out_softc *osc, uint8_t *valuep)
 	ACPI_INTEGER val;
 	ACPI_STATUS rv;
 
+	/* LISPBSD: _BQC does not know a level set by the display driver. */
+	if (osc->sc_brctl != NULL && osc->sc_brctl->bc_native) {
+		*valuep = osc->sc_brctl->bc_current;
+		return 0;
+	}
+
 	if (!(osc->sc_caps & ACPI_DISP_OUT_CAP__BQC))
 		return ENODEV;
 
@@ -1982,6 +2067,13 @@ acpidisp_set_brightness(const struct acpidisp_out_softc *osc, uint8_t value)
 
 	if (!(osc->sc_caps & ACPI_DISP_OUT_CAP__BCM))
 		return ENODEV;
+
+	/* LISPBSD: let the display driver set the level if it can. */
+	if (osc->sc_brctl != NULL) {
+		osc->sc_brctl->bc_native = (acpidisp_backlight_set(value) == 0);
+		if (osc->sc_brctl->bc_native)
+			return 0;
+	}
 
 	val = (ACPI_INTEGER)value;
 	rv = acpi_eval_set_integer(hdl, "_BCM", val);
@@ -2241,6 +2333,7 @@ acpivga_modcmd(modcmd_t cmd, void *aux)
 		KASSERT(PSLIST_READER_FIRST(&acpidisp_notifiers.list,
 			struct acpidisp_notifier, adn_entry) == NULL);
 		mutex_init(&acpidisp_notifiers.lock, MUTEX_DEFAULT, IPL_NONE);
+		mutex_init(&acpidisp_backlight.lock, MUTEX_DEFAULT, IPL_NONE);
 #ifdef _MODULE
 		rv = config_init_component(cfdriver_ioconf_acpivga,
 		    cfattach_ioconf_acpivga, cfdata_ioconf_acpivga);
@@ -2256,6 +2349,7 @@ acpivga_modcmd(modcmd_t cmd, void *aux)
 			break;
 #endif
 		mutex_destroy(&acpidisp_notifiers.lock);
+		mutex_destroy(&acpidisp_backlight.lock);
 		break;
 
 	default:

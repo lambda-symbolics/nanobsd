@@ -54,6 +54,10 @@ struct intel_opregion {
 	struct work_struct asle_work;
 #ifdef __NetBSD__
 	struct acpidisp_notifier *acpi_notifier;
+	/* LISPBSD: intel_opregion_set_backlight is registered with acpivga. */
+	bool lispbsd_backlight;
+	/* LISPBSD: the display is not suspended. */
+	bool lispbsd_backlight_ready;
 #else
 	struct notifier_block acpi_notifier;
 #endif

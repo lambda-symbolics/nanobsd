@@ -459,7 +459,19 @@ static u32 asle_set_backlight(struct drm_i915_private *dev_priv, u32 bclp)
 
 	DRM_DEBUG_DRIVER("bclp = 0x%08x\n", bclp);
 
-#ifndef __NetBSD__ /* XXX backlight */
+#ifdef __NetBSD__
+	/*
+	 * LISPBSD: the levels of the OS are set by
+	 * intel_opregion_set_backlight.  The requests in the mailbox come
+	 * from the firmware, for example its stored level when the charger
+	 * is connected or removed.
+	 */
+	if (i915_modparams.lispbsd_native_backlight &&
+	    dev_priv->opregion.lispbsd_backlight) {
+		DRM_DEBUG_KMS("opregion backlight request ignored\n");
+		return 0;
+	}
+#else /* XXX backlight */
 	if (acpi_video_get_backlight_type() == acpi_backlight_native) {
 		DRM_DEBUG_KMS("opregion backlight request ignored\n");
 		return 0;
@@ -491,6 +503,43 @@ static u32 asle_set_backlight(struct drm_i915_private *dev_priv, u32 bclp)
 
 	return 0;
 }
+
+#ifdef __NetBSD__
+/*
+ * LISPBSD: Set the backlight of all panels to LEVEL percent of the maximum.
+ * COOKIE is the device.  Returns 0, or ENODEV if lispbsd_native_backlight
+ * is off or the display is suspended.
+ */
+static int intel_opregion_set_backlight(void *cookie, uint8_t level)
+{
+	struct drm_i915_private *dev_priv = cookie;
+	struct intel_opregion *opregion = &dev_priv->opregion;
+	struct drm_device *dev = &dev_priv->drm;
+	struct intel_connector *connector;
+	struct drm_connector_list_iter conn_iter;
+	int error = 0;
+
+	if (!i915_modparams.lispbsd_native_backlight)
+		return ENODEV;
+	if (level > 100)
+		level = 100;
+
+	drm_modeset_lock(&dev->mode_config.connection_mutex, NULL);
+	if (!opregion->lispbsd_backlight_ready) {
+		error = ENODEV;
+		goto out;
+	}
+	drm_connector_list_iter_begin(dev, &conn_iter);
+	for_each_intel_connector_iter(connector, &conn_iter)
+		intel_panel_set_backlight_acpi(connector->base.state, level, 100);
+	drm_connector_list_iter_end(&conn_iter);
+	if (opregion->asle)
+		opregion->asle->cblv = level | ASLE_CBLV_VALID;
+out:	drm_modeset_unlock(&dev->mode_config.connection_mutex);
+
+	return error;
+}
+#endif
 
 static u32 asle_set_als_illum(struct drm_i915_private *dev_priv, u32 alsi)
 {
@@ -1150,6 +1199,9 @@ void intel_opregion_register(struct drm_i915_private *i915)
 		opregion->acpi_notifier =
 		    acpidisp_register_notify(intel_opregion_video_event,
 			opregion);
+		opregion->lispbsd_backlight =
+		    acpidisp_register_backlight(intel_opregion_set_backlight,
+			i915) == 0;
 #else
 		opregion->acpi_notifier.notifier_call =
 			intel_opregion_video_event;
@@ -1186,6 +1238,10 @@ void intel_opregion_resume(struct drm_i915_private *i915)
 	}
 
 	intel_opregion_notify_adapter(i915, PCI_D0);
+
+#ifdef __NetBSD__
+	opregion->lispbsd_backlight_ready = true;
+#endif
 }
 
 void intel_opregion_suspend(struct drm_i915_private *i915, pci_power_t state)
@@ -1194,6 +1250,13 @@ void intel_opregion_suspend(struct drm_i915_private *i915, pci_power_t state)
 
 	if (!opregion->header)
 		return;
+
+#ifdef __NetBSD__
+	/* LISPBSD: wait for intel_opregion_set_backlight to finish. */
+	drm_modeset_lock(&i915->drm.mode_config.connection_mutex, NULL);
+	opregion->lispbsd_backlight_ready = false;
+	drm_modeset_unlock(&i915->drm.mode_config.connection_mutex);
+#endif
 
 	intel_opregion_notify_adapter(i915, state);
 
@@ -1216,6 +1279,10 @@ void intel_opregion_unregister(struct drm_i915_private *i915)
 		return;
 
 #ifdef __NetBSD__
+	if (opregion->lispbsd_backlight) {
+		acpidisp_deregister_backlight(i915);
+		opregion->lispbsd_backlight = false;
+	}
 	if (opregion->acpi_notifier) {
 		acpidisp_deregister_notify(opregion->acpi_notifier);
 		opregion->acpi_notifier = NULL;

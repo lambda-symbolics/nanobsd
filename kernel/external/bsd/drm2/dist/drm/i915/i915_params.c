@@ -111,6 +111,12 @@ i915_param_named_unsafe(lispbsd_sagv, int, 0600,
 	"use the SAGV watermarks, 2=managed but SAGV off: pin the highest "
 	"bandwidth QGV point); see hw.i915sagv");
 
+i915_param_named_unsafe(lispbsd_native_backlight, int, 0600,
+	"Set the panel backlight directly for the brightness requests of "
+	"acpivga, and ignore the backlight requests in the ASLE mailbox of "
+	"the firmware (0=off: all requests go through the ASLE mailbox, "
+	"1=on [default])");
+
 i915_param_named_unsafe(force_probe, charp, 0400,
 	"Force probe the driver for specified devices. "
 	"See CONFIG_DRM_I915_FORCE_PROBE for details.");

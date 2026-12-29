@@ -39,4 +39,7 @@ struct acpidisp_notifier *acpidisp_register_notify(void (*func)(ACPI_HANDLE,
 	uint32_t, void *), void *);
 void acpidisp_deregister_notify(struct acpidisp_notifier *);
 
+int acpidisp_register_backlight(int (*)(void *, uint8_t), void *);
+void acpidisp_deregister_backlight(void *);
+
 #endif	/* _DEV_ACPI_ACPI_DISPLAY_H_ */
