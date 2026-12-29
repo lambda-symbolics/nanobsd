@@ -9,6 +9,21 @@
 # The HWP energy/perf bias is no longer set here: lpschedd(8) owns EPP and
 # reads the AC state we record in /var/run/lpsched.ac.
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/bin; export PATH
+# Temporary, 2026-12-29: record the backlight PWM for 3 s and the kernel
+# brightness event counters at each AC event, in /var/log/ac-backlight.log.
+# A level that appears before the restore below came from the firmware or
+# the kernel.  Remove this block after the cause of the flash is known.
+if [ -x /var/tmp/blprobe/blprobe ]; then
+	{
+		echo "== $(date '+%F %T') AC $2"
+		sysctl hw.acpi.acpiout15.brightness hw.acpi.acpiout16.brightness
+		vmstat -e | grep -i brightness
+		/var/tmp/blprobe/blprobe 3 2000
+		sysctl hw.acpi.acpiout15.brightness hw.acpi.acpiout16.brightness
+		vmstat -e | grep -i brightness
+	} >> /var/log/ac-backlight.log 2>&1 &
+	sleep 0.2
+fi
 # gefs+ background commits: every 30 s on AC, 90 s on battery.  fsync and
 # sync stay durable at once; only the periodic commit of ordinary buffered
 # writes waits longer (fewer NVMe wakeups on battery).
