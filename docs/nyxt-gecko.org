@@ -138,33 +138,17 @@ listens on =http://127.0.0.1:7451/mcp= (2026-12-29).  The variable
 =NYXT_MCP_PORT= sets another port.  The tools of the server include =eval=,
 which runs Lisp code in Nyxt.
 
-The upstream server accepted every request on the port.  A web page in Nyxt or
-in Firefox can send a POST to 127.0.0.1, so a page could run code in Nyxt.
-The fork refuses these requests:
-
-- A request with an =Origin= header, because browsers send one and MCP clients
-  do not.
-- A request whose =Host= header is not =127.0.0.1:PORT= or =localhost:PORT=.
-  This also refuses DNS rebinding.
-- A POST whose body is not =application/json=.  A web page cannot send that
-  type without a CORS preflight, and the preflight is refused.
-- A request without the bearer token of =~/.local/share/nyxt/mcp-token=.  Nyxt
-  creates the file with mode 0600 at the first start of the server, so other
-  local users cannot read the token.
+The server accepts every request that reaches the port.  It has no token, and
+it does not check the =Origin= or =Host= headers.
 
 A port in use does not stop Nyxt from starting.  The server is then not
 started, and the log contains the reason.
 
-Autolith connects to the server as the MCP server "nyxt":
-
-- =~/.config/autolith/mcp.sexp= contains the server with the approval
-  =:prompt=, so each tool call follows the permission mode of the session.
-- =~/.config/autolith/init.lisp= reads the token file and sets
-  =NYXT_MCP_AUTHORIZATION=, the variable used for the =Authorization= header.
-
-If Nyxt is not running when Autolith starts, the server is shown as failed in
-=(mcp)=.  =(mcp :refresh)= connects again.  Both files are in nanobsd
-=dotfiles/.config/autolith/=.
+Autolith connects to the server as the MCP server "nyxt", which is defined in
+=~/.config/autolith/mcp.sexp= (nanobsd =dotfiles/.config/autolith/mcp.sexp=).
+The approval of the server is =:prompt=, so each tool call follows the
+permission mode of the session.  If Nyxt is not running when Autolith starts,
+the server is shown as failed in =(mcp)=.  =(mcp :refresh)= connects again.
 
 * Profile
 
