@@ -14,9 +14,19 @@
 # pin fix reattaches hdafg, which resets the mixer, and X starts after all of
 # that, so the session is the first moment the final set of controls exists.
 
-PATH=/sbin:/usr/sbin:/bin:/usr/bin; export PATH
+#
+# Above the hardware maximum the keys raise the boost of the audio(4) play
+# mixer (hw.audio0.boost, in percent).  The boost is a digital gain with a
+# limiter, so loud passages are compressed instead of clipped.  "down"
+# lowers the boost back to 100 before it lowers the hardware volume.
+
+PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/pkg/bin; export PATH
 STEP=${VOL_STEP:-16}
+BOOST=hw.${VOL_AUDIO_DEV:-audio0}.boost
+BOOST_STEP=${VOL_BOOST_STEP:-10}
+BOOST_MAX=${VOL_BOOST_MAX:-200}
 STATE="${HOME:-/home/mag}/.volume"
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="doas"
 
 vols() { mixerctl -a | sed -n 's/^\(outputs\.master[0-9]*\)=.*/\1/p'; }
 
@@ -25,11 +35,26 @@ vols() { mixerctl -a | sed -n 's/^\(outputs\.master[0-9]*\)=.*/\1/p'; }
 bar() { pkill -USR1 -f '^/bin/sh /usr/local/bin/statusbard$' 2>/dev/null; }
 mutes() { mixerctl -a | sed -n 's/^\(outputs\.master[0-9]*\.mute\)=.*/\1/p'; }
 
+# The boost in percent, or nothing for a kernel without the node.
+boost() { sysctl -n "$BOOST" 2>/dev/null; }
+set_boost() { $SUDO sysctl -w "$BOOST=$1" >/dev/null 2>&1; }
+
+# True if every channel of every output path is at the hardware maximum.
+at_max() {
+	for c in $(vols); do
+		for v in $(mixerctl -n "$c" 2>/dev/null | tr , ' '); do
+			[ "$v" -lt 255 ] && return 1
+		done
+	done
+	return 0
+}
+
 save() {
 	{
 		for c in $(vols) $(mutes); do
 			printf '%s=%s\n' "$c" "$(mixerctl -n "$c" 2>/dev/null)"
 		done
+		if b=$(boost) && [ -n "$b" ]; then printf 'boost=%s\n' "$b"; fi
 	} > "$STATE.tmp" 2>/dev/null && mv "$STATE.tmp" "$STATE" 2>/dev/null
 }
 
@@ -40,16 +65,29 @@ restore() {
 	while IFS= read -r line; do
 		case "$line" in
 		outputs.master*=?*) mixerctl -w "$line" >/dev/null 2>&1 ;;
+		boost=[0-9]*) [ -n "$(boost)" ] && set_boost "${line#boost=}" ;;
 		esac
 	done < "$STATE"
 }
 
 case "${1:-get}" in
 up)
-	for c in $(vols); do mixerctl -w "$c+=$STEP" >/dev/null 2>&1; done
+	b=$(boost)
+	if [ -n "$b" ] && at_max; then
+		b=$((b + BOOST_STEP)); [ "$b" -gt "$BOOST_MAX" ] && b=$BOOST_MAX
+		set_boost "$b"
+	else
+		for c in $(vols); do mixerctl -w "$c+=$STEP" >/dev/null 2>&1; done
+	fi
 	bar; save ;;
 down)
-	for c in $(vols); do mixerctl -w "$c-=$STEP" >/dev/null 2>&1; done
+	b=$(boost)
+	if [ -n "$b" ] && [ "$b" -gt 100 ]; then
+		b=$((b - BOOST_STEP)); [ "$b" -lt 100 ] && b=100
+		set_boost "$b"
+	else
+		for c in $(vols); do mixerctl -w "$c-=$STEP" >/dev/null 2>&1; done
+	fi
 	bar; save ;;
 mute)
 	# If anything is unmuted, mute everything; otherwise unmute everything.
@@ -61,7 +99,9 @@ mute)
 	for c in $(mutes); do mixerctl -w "$c=$want" >/dev/null 2>&1; done
 	bar; save ;;
 get)
-	for c in $(vols); do printf '%s=%s ' "$c" "$(mixerctl -n "$c")"; done; echo ;;
+	for c in $(vols); do printf '%s=%s ' "$c" "$(mixerctl -n "$c")"; done
+	b=$(boost) && [ -n "$b" ] && printf 'boost=%s ' "$b"
+	echo ;;
 save)
 	save ;;
 restore)

@@ -14,6 +14,7 @@ SENS=/tmp/.statusbar.sensors WIFI=/tmp/.statusbar.wifi
   echo '@ram'; vmstat -s 2>/dev/null
   echo '@cpu'; sysctl -n kern.cp_time 2>/dev/null
   echo '@audio'; mixerctl -a 2>/dev/null
+  echo "boost=$(sysctl -n hw.audio0.boost 2>/dev/null)"
   echo '@clock'; date +%H:%M
 } | awk -v state="${STATUSBAR_CPU_STATE:-/tmp/.statusbar.cp}" '
   BEGIN {
@@ -73,6 +74,8 @@ SENS=/tmp/.statusbar.sensors WIFI=/tmp/.statusbar.wifi
     if (hottest>0) temp=int(hottest)
     if ("outputs.master" in audio) {
       split(audio["outputs.master"], channels, ","); vol=int((channels[1]*100+127)/255)
+      # Above the hardware maximum the volume keys raise the boost.
+      if (channels[1]==255 && audio["boost"]+0 > 100) vol=audio["boost"]+0
     }
     if ("record.mic" in audio) {
       split(audio["record.mic"], channels, ","); mic=int((channels[1]*100+127)/255)
