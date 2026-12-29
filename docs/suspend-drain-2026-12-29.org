@@ -12,6 +12,10 @@
 - Wi-Fi is not the cause. A suspend with Wi-Fi kept associated drew
   0.94 W, and one with Wi-Fi suspended drew 0.88 W.
 - The keyboard backlight was off during the tests.
+- USB is not the cause. =rc.local= switches the USB-C block cold at every
+  boot. The log shows that USB-C was on only from December 6 to 7 and
+  from December 9 to 10. All suspends since December 11 had USB-C cold,
+  and they drew 0.87–1.07 W.
 - The PMC low-power status words latched at entry are the same before and
   after the step.
 - The cause of the step is still unknown.
@@ -40,18 +44,24 @@ of them drew 0.71 W over 11.4 h, the other 1.28 W over 8.1 h.
 =userland/s0ix-ac= runs one timed hold with the charger connected. It sets
 =hw.acpi.thinkpad0.bat0.force_discharge=1=, so that the embedded
 controller powers the machine from the battery, and it restores the
-setting at the end. Kernel 238, access point net6 on channel 104, lid
-open, the panel blanked by Mahogany, no user programs:
+setting at the end. Access point net6 on channel 104, lid open, the panel
+blanked by Mahogany, no user programs:
 
-| Wi-Fi during the hold | Hold   | Battery Wh used | Battery W | Package W | SLP_S0 |
-|-----------------------+--------+-----------------+-----------+-----------+--------|
-| kept associated       | 1802 s |            0.47 |     0.938 |     0.289 | 98 %   |
-| suspended             | 1803 s |            0.44 |     0.878 |     0.192 | 98 %   |
+| Kernel | Wi-Fi during the hold              | Hold   | Battery Wh used | Battery W | Package W | SLP_S0 |
+|--------+------------------------------------+--------+-----------------+-----------+-----------+--------|
+|    238 | kept associated                    | 1802 s |            0.47 |     0.938 |     0.289 | 98 %   |
+|    238 | suspended                          | 1803 s |            0.44 |     0.878 |     0.192 | 98 %   |
+|    240 | kept, multicast filter, sleep mode | 1802 s |            0.46 |     0.918 |     0.171 | 99 %   |
 
 The gauge reports steps of 0.01 Wh, which is 0.02 W over 30 minutes.
-Wi-Fi costs 0.06 W at the battery during a hold. Most of that is package
-power, which comes from the host interrupts for received frames.
-About 0.65 W is drawn outside the package in both runs.
+Wi-Fi costs 0.06 W at the battery during a hold on kernel 238. Most of
+that is package power, which comes from the host interrupts for received
+frames. About 0.65 W is drawn outside the package in the first two runs.
+
+Kernel 240 lowered the package power of a hold with Wi-Fi by 0.12 W, to
+less than the hold with Wi-Fi suspended. The battery power only changed by
+0.02 W, which is the resolution of the gauge. So the saving at the battery
+is not proven by this run.
 
 Awake and idle, with the panel blanked, the machine drew 1.01–1.18 W.
 
@@ -89,10 +99,9 @@ The beacons are not skipped on the 5 GHz radar channels (5250–5730 MHz),
 because the AP announces a channel switch in its beacons. =s0ix suspend=
 sets =hw.iwx.sleep=1= for a hold that keeps Wi-Fi associated.
 
-Kernel 240 is not tested yet. The kernel 240 test has a guard:
-=/etc/rc.conf.d/sysctl= copies =/boot.cfg.next= (kernel 239 by default)
-to =/boot.cfg= once kernel 240 runs, so that a panic in kernel 240 cannot
-repeat at every boot. Remove the guard after the test.
+Kernel 240 booted on December 29 and is the default kernel. The
+multicast filter was active after the boot: =iwx0: filter=1 pass_all=0
+groups=4=.
 
 * Idle at the kernel level
 With no user programs, the CPUs woke about 7 times a second for timers,
@@ -101,9 +110,21 @@ timers cost under 10 mW. The NVMe drive had one write burst every 30 s
 (the gefs+ commit). Kernel polling is no longer a measurable lever. The
 remaining idle power is in the devices outside the package.
 
+* Other devices
+- The NVMe drive and its root port have ASPM L1 with the L1.1 and L1.2
+  substates enabled by the firmware. NetBSD does not change them.
+- The DMC firmware of the display engine is loaded, and =enable_dc= is
+  automatic. Frame buffer compression is off. It cannot be used because
+  the scanout buffers use render compression.
+- The HD Audio controller is in D3 when no sound plays.
+- Both I2C controllers stay in D0. One of them has no device attached.
+- At every resume the HDMI codec of the HD Audio controller did not answer
+  23 commands, because the display was powered down. Each command waited
+  about 18 ms with the command lock held, so a resume spent 0.42 s on
+  them. Kernel 241 sends a codec that missed three replies in a row only
+  one real command a second. The other commands fail at once.
+
 * Still open
 - The cause of the 0.2 W step in early December.
-- A test of kernel 240: the multicast filter and a hold with
-  =hw.iwx.sleep=1=, compared with the first row of the table above.
 - =/var/log/messages= is 30 MB, because it has not been rotated since
   October 18. cron is disabled, so newsyslog does not run.
