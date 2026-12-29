@@ -1,0 +1,8 @@
+# Kernel 243 test, 2026-12-29: once kernel 243 runs, the next boot uses the
+# boot.cfg saved in /boot.cfg.next (kernel 242 by default), so that a panic
+# in kernel 243 cannot repeat at every boot.  Remove this file after the test.
+case "$(/sbin/sysctl -n kern.version 2>/dev/null)" in
+*'#243:'*)
+	[ -f /boot.cfg.next ] && /bin/cp /boot.cfg.next /boot.cfg
+	;;
+esac
