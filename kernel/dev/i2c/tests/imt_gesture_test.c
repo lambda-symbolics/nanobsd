@@ -47,6 +47,9 @@ default_config(void)
 	cfg.dwt_ms = 300;
 	cfg.clickfinger = 1;
 	cfg.jump_limit = 400;
+	cfg.scroll_start = 30;
+	cfg.scroll_lock = 1;
+	cfg.upmm = 30;
 }
 
 /* Start a test with a fresh engine and no recent key press. */
@@ -277,7 +280,10 @@ test_multi_finger_taps(void)
 	expect("stag 4", frame(7620, 0, 0), "B4 B0");
 }
 
-/* Test that two fingers scroll and that the scroll ends with a stop. */
+/*
+ * Test that two fingers scroll after a travel of scroll_start, and that the
+ * scroll ends with a stop.
+ */
 static void
 test_two_finger_scroll(void)
 {
@@ -286,18 +292,21 @@ test_two_finger_scroll(void)
 	expect("scroll land", frame(8000, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
 	    1000), "");
 	expect("scroll 1", frame(8010, 0, 2, 0, 1, 1000, 1020, 1, 1, 1300,
-	    1020), "S0,20");
-	expect("scroll 2", frame(8020, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
-	    1040), "S0,20");
+	    1020), "");
+	expect("scroll start", frame(8020, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
+	    1040), "");
+	/* The vertical travel locks out the horizontal part. */
 	expect("scroll 3", frame(8030, 0, 2, 0, 1, 1010, 1080, 1, 1, 1310,
-	    1080), "S10,40");
+	    1080), "S0,40");
 	expect("scroll lift", frame(8100, 0, 0), "X");
 
 	/* A change of the finger count ends the scroll too. */
 	expect("scroll2 land", frame(8200, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
 	    1000), "");
+	expect("scroll2 start", frame(8205, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
+	    1040), "");
 	expect("scroll2 1", frame(8210, 0, 2, 0, 1, 1000, 1100, 1, 1, 1300,
-	    1100), "S0,100");
+	    1100), "S0,60");
 	expect("scroll2 one up", frame(8220, 0, 1, 0, 1, 1000, 1100), "X");
 	expect("scroll2 rest", frame(8225, 0, 1, 0, 1, 1000, 1100), "");
 	expect("scroll2 move", frame(8230, 0, 1, 0, 1, 1000, 1110), "M0,10");
@@ -306,8 +315,10 @@ test_two_finger_scroll(void)
 	/* A finger that turns into a palm ends the scroll. */
 	expect("scroll3 land", frame(8250, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
 	    1000), "");
+	expect("scroll3 start", frame(8255, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
+	    1040), "");
 	expect("scroll3 1", frame(8260, 0, 2, 0, 1, 1000, 1100, 1, 1, 1300,
-	    1100), "S0,100");
+	    1100), "S0,60");
 	expect("scroll3 palm", frame(8270, 0, 2, 0, 1, 1000, 1110, 1, 0, 1300,
 	    1110), "X");
 	expect("scroll3 move", frame(8280, 0, 2, 0, 1, 1000, 1120, 1, 1, 1300,
@@ -318,6 +329,160 @@ test_two_finger_scroll(void)
 	expect("nostop land", frame(8300, 0, 2, 0, 1, 1000, 1000, 1, 1, 1300,
 	    1000), "");
 	expect("nostop lift", frame(8350, 0, 0), "B4 B0");
+}
+
+/*
+ * Feed a frame at time NOW with two fingers 300 units apart.  The left
+ * finger is at X, Y.
+ */
+static const char *
+pair(unsigned int now, int x, int y)
+{
+
+	return frame(now, 0, 2, 0, 1, x, y, 1, 1, x + 300, y);
+}
+
+/* Test that a travel shorter than scroll_start does not scroll. */
+static void
+test_scroll_start(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	expect("jitter land", pair(30000, 1000, 1000), "");
+	expect("jitter 1", pair(30010, 1010, 1000), "");
+	expect("jitter 2", pair(30020, 1000, 1010), "");
+	expect("jitter 3", pair(30030, 1010, 1020), "");
+	expect("jitter 4", pair(30040, 1000, 1000), "");
+	expect("jitter lift", frame(30100, 0, 0), "");
+
+	/* Without a start distance the first travel scrolls. */
+	cfg.scroll_start = 0;
+	expect("nostart land", pair(30200, 1000, 1000), "");
+	expect("nostart 1", pair(30210, 1000, 1010), "S0,10");
+	expect("nostart lift", frame(30300, 0, 0), "X");
+}
+
+/*
+ * Test that a vertical scroll that drifts sideways scrolls only
+ * vertically, including a sideways jerk after the vertical axis unlocks.
+ */
+static void
+test_scroll_vertical_drift(void)
+{
+	char what[32];
+	int i, x, y;
+
+	reset();
+	cfg.tap = 0;
+	expect("drift land", pair(31000, 1000, 1000), "");
+	expect("drift 1", pair(31010, 1005, 1020), "");
+	expect("drift start", pair(31020, 1010, 1040), "");
+	x = 1010;
+	y = 1040;
+	for (i = 0; i < 12; i++) {
+		x += 8;
+		y += 20;
+		snprintf(what, sizeof(what), "drift %d", i);
+		expect(what, pair(31030 + 10 * (unsigned int)i, x, y), "S0,20");
+	}
+	expect("drift jerk", pair(31150, x + 30, y + 5), "S0,5");
+	expect("drift lift", frame(31200, 0, 0), "X");
+}
+
+/* Test that a horizontal swipe scrolls only horizontally. */
+static void
+test_scroll_horizontal(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	expect("hswipe land", pair(32000, 1000, 1000), "");
+	expect("hswipe 1", pair(32010, 1020, 1003), "");
+	expect("hswipe start", pair(32020, 1040, 1006), "");
+	expect("hswipe 2", pair(32030, 1060, 1010), "S20,0");
+	expect("hswipe 3", pair(32040, 1080, 1014), "S20,0");
+	expect("hswipe lift", frame(32100, 0, 0), "X");
+}
+
+/*
+ * Test that a diagonal movement scrolls both axes and that a long diagonal
+ * vector unlocks both axes until the fingers lift.
+ */
+static void
+test_scroll_diagonal(void)
+{
+	char what[32];
+	int i, x, y;
+
+	reset();
+	cfg.tap = 0;
+	expect("diag land", pair(33000, 1000, 1000), "");
+	expect("diag start", pair(33010, 1040, 1040), "");
+	x = y = 1040;
+	for (i = 0; i < 4; i++) {
+		x += 40;
+		y += 40;
+		snprintf(what, sizeof(what), "diag %d", i);
+		expect(what, pair(33020 + 10 * (unsigned int)i, x, y),
+		    "S40,40");
+	}
+	/* Free scrolling keeps the sideways part of a vertical movement. */
+	expect("diag free", pair(33060, x + 10, y + 30), "S10,30");
+	expect("diag lift", frame(33100, 0, 0), "X");
+}
+
+/*
+ * Test that sideways travel after a vertical scroll is locked out at first
+ * and scrolls after about 100 ms.  The vertical axis then still has 50 ms of
+ * travel time, so libinput and the engine unlock both axes.
+ */
+static void
+test_scroll_switch(void)
+{
+	unsigned int t = 34000;
+	int i, x = 1000, y = 1000;
+
+	reset();
+	cfg.tap = 0;
+	expect("switch land", pair(t, x, y), "");
+	for (i = 0; i < 15; i++) {
+		t += 10;
+		y += 20;
+		(void)pair(t, x, y);
+	}
+	t += 10;
+	x += 20;
+	expect("switch locked", pair(t, x, y), "");
+	for (i = 0; i < 8; i++) {
+		t += 10;
+		x += 20;
+		(void)pair(t, x, y);
+	}
+	t += 10;
+	x += 20;
+	expect("switch still locked", pair(t, x, y), "");
+	t += 10;
+	x += 20;
+	expect("switch unlocked", pair(t, x, y), "S20,0");
+	t += 10;
+	x += 20;
+	expect("switch free", pair(t, x, y + 2), "S20,2");
+	expect("switch lift", frame(t + 50, 0, 0), "X");
+}
+
+/* Test that both axes pass if the axis lock is off. */
+static void
+test_scroll_lock_off(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	cfg.scroll_lock = 0;
+	expect("nolock land", pair(35000, 1000, 1000), "");
+	expect("nolock start", pair(35010, 1010, 1040), "");
+	expect("nolock 1", pair(35020, 1018, 1060), "S8,20");
+	expect("nolock lift", frame(35100, 0, 0), "X");
 }
 
 /* Test that palms are ignored until they lift. */
@@ -385,8 +550,10 @@ test_thumb(void)
 	/* Two fingers that land together near the bottom edge scroll. */
 	expect("low scroll land", frame(11800, 0, 2, 0, 1, 1000, 1750, 1, 1,
 	    1300, 1750), "");
-	expect("low scroll 1", frame(11810, 0, 2, 0, 1, 1000, 1730, 1, 1, 1300,
-	    1730), "S0,-20");
+	expect("low scroll start", frame(11805, 0, 2, 0, 1, 1000, 1710, 1, 1,
+	    1300, 1710), "");
+	expect("low scroll 1", frame(11810, 0, 2, 0, 1, 1000, 1690, 1, 1, 1300,
+	    1690), "S0,-20");
 	expect("low scroll lift", frame(11850, 0, 0), "X B4 B0");
 }
 
@@ -573,6 +740,12 @@ main(void)
 	test_tap_and_drag();
 	test_multi_finger_taps();
 	test_two_finger_scroll();
+	test_scroll_start();
+	test_scroll_vertical_drift();
+	test_scroll_horizontal();
+	test_scroll_diagonal();
+	test_scroll_switch();
+	test_scroll_lock_off();
 	test_palm();
 	test_thumb();
 	test_typing();

@@ -104,6 +104,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define IMT_THUMB_ZONE_DEFAULT	15	/* percent of the pad height */
 #define IMT_THUMB_MOVE_MM	5
 #define IMT_DWT_MS_DEFAULT	300
+#define IMT_SCROLL_START_MM	1	/* travel that starts a scroll */
 
 /* The width of the pad that is assumed if the descriptor gives no size. */
 #define IMT_DEFAULT_WIDTH_MM	100
@@ -151,6 +152,8 @@ struct imt_softc {
 	callout_t		sc_tap_ch;
 
 	uint32_t		sc_prev_btn;
+	/* remainder of the division by motion_div */
+	int			sc_macc_x, sc_macc_y;
 	/* sub-click scroll remainder, so slow drags still scroll */
 	int			sc_acc_x, sc_acc_y;
 	/* remainder of the smooth scroll conversion */
@@ -218,6 +221,7 @@ int imt_scroll_div = IMT_SCROLL_DIV_DEFAULT;
 int imt_scroll_invert = 0;
 int imt_scroll_mode = 1;		/* 0 wheel clicks, 1 smooth */
 int imt_smooth_speed = 100;		/* percent */
+int imt_scroll_lock = 1;
 int imt_tap = 1;
 int imt_drag = 1;
 int imt_tap_ms = IMT_TAP_MS_DEFAULT;
@@ -522,6 +526,10 @@ imt_sysctl_setup(void)
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "smooth_speed",
 	    SYSCTL_DESCR("speed of smooth scrolling in percent"),
 	    NULL, 0, &imt_smooth_speed, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "scroll_lock",
+	    SYSCTL_DESCR("1 = lock a scroll to one axis, as libinput does"),
+	    NULL, 0, &imt_scroll_lock, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "tap",
 	    SYSCTL_DESCR("1 = tap to click"),
@@ -1118,6 +1126,9 @@ imt_config(const struct imt_softc *sc, struct imtg_config *cfg)
 	cfg->dwt_ms = imt_dwt_ms;
 	cfg->clickfinger = imt_clickfinger != 0;
 	cfg->jump_limit = IMT_JUMP_LIMIT;
+	cfg->scroll_start = IMT_SCROLL_START_MM * sc->sc_upmm;
+	cfg->scroll_lock = imt_scroll_lock != 0;
+	cfg->upmm = sc->sc_upmm;
 
 	/* A thumb_y of 0 switches the bottom zone off. */
 	zone = imt_thumb_zone;
@@ -1245,9 +1256,20 @@ imt_apply(struct imt_softc *sc, const struct imtg_out *out)
 		case IMTG_ACT_MOTION:
 			dx = a->dx;
 			dy = a->dy;
-			if (imt_motion_div > 0) {
-				dx /= imt_motion_div;
-				dy /= imt_motion_div;
+			if (imt_motion_div > 1) {
+				/*
+				 * Keep the remainder.  Without it, a slow
+				 * finger that moves less than motion_div
+				 * units per frame does not move the pointer.
+				 */
+				sc->sc_macc_x += dx;
+				sc->sc_macc_y += dy;
+				dx = sc->sc_macc_x / imt_motion_div;
+				dy = sc->sc_macc_y / imt_motion_div;
+				sc->sc_macc_x -= dx * imt_motion_div;
+				sc->sc_macc_y -= dy * imt_motion_div;
+				if (dx == 0 && dy == 0)
+					break;
 			}
 			/*
 			 * The Y axis of wsmouse grows upward.  The Y axis of
@@ -1480,6 +1502,7 @@ imt_enable(void *v)
 	sc->sc_prev_btn = 0;
 	sc->sc_frame_n = 0;
 	sc->sc_frame_expect = 0;
+	sc->sc_macc_x = sc->sc_macc_y = 0;
 	sc->sc_acc_x = sc->sc_acc_y = 0;
 	sc->sc_sacc_x = sc->sc_sacc_y = 0;
 	sc->sc_smooth_sent = false;

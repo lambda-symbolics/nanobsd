@@ -18,6 +18,19 @@
  * gesture.  Motion sets with one member move the pointer by the motion of
  * their centroid.  Motion sets with two members scroll.
  *
+ * A scroll starts after the centroid has travelled scroll_start.  The
+ * travel before the start is not sent, as in libinput.  The axis lock is
+ * the one of tp_gesture_apply_scroll_constraints() in libinput.  The
+ * engine keeps a decaying vector of the recent travel and counts the time
+ * spent moving along each axis.  An axis is unlocked after 100 ms of
+ * travel along it, and the other axis locks again if it had less than
+ * 50 ms.  A diagonal vector longer than 5 mm unlocks both axes until the
+ * fingers lift.  Before an axis is unlocked, the direction of the vector
+ * decides.  The vector starts with the travel before the start, so that
+ * the direction of the first scroll action is known.  Clients such as
+ * Firefox start a horizontal swipe if the first scroll action of a
+ * gesture is mostly horizontal.
+ *
  * The tap set is the motion set without the thumbs that have rested longer
  * than tap_ms.  A tap sequence starts if the tap set gains a member.  The
  * sequence ends if the tap set becomes empty.  The sequence is a tap if all
@@ -39,6 +52,19 @@
 
 /* Touches that land closer together than this many ms are one gesture. */
 #define IMTG_THUMB_SETTLE	150
+
+/*
+ * The constants of the scroll axis lock in libinput.  The times are in ms.
+ * The slopes |dy| / |dx| of 15, 30, 60 and 75 degrees are scaled by 100.
+ */
+#define IMTG_LOCK_ACTIVE	100	/* travel time that unlocks an axis */
+#define IMTG_LOCK_INACTIVE	50	/* less travel time locks the axis */
+#define IMTG_LOCK_TIMEOUT	100	/* longer pauses restart the vector */
+#define IMTG_SLOPE_15		27
+#define IMTG_SLOPE_30		57
+#define IMTG_SLOPE_60		173
+#define IMTG_SLOPE_75		373
+#define IMTG_VEC_SCALE		16	/* the vector counts 1/16 pad units */
 
 static const struct imtg_state imtg_zero;
 
@@ -520,13 +546,172 @@ imtg_scroll_end(struct imtg_state *g, const struct imtg_config *cfg,
 	g->scrolled = 0;
 }
 
+
+/* Reset the start and the axis lock for a new scroll. */
+static void
+imtg_scroll_begin(struct imtg_state *g)
+{
+
+	g->sc_started = 0;
+	g->sc_holdx = g->sc_holdy = 0;
+	g->sc_vx = g->sc_vy = 0;
+	g->sc_tprev = 0;
+	g->sc_dur_h = g->sc_dur_v = 0;
+	g->sc_act_h = g->sc_act_v = 0;
+}
+
 /*
- * Emit pointer motion or scrolling from the centroid of the motion set.
- * A delta is only computed between frames with the same members.
+ * Return the factor in 1/1024 that the vector keeps after TDELTA ms.  This
+ * is the two-part linear decay of libinput.
+ */
+static int
+imtg_decay(int tdelta)
+{
+
+	if (tdelta <= 0)
+		return 0;
+	if (tdelta * 100 <= 33 * IMTG_LOCK_TIMEOUT)
+		return (IMTG_LOCK_TIMEOUT / 2 - tdelta) * 1024 /
+		    (IMTG_LOCK_TIMEOUT / 2);
+	return (IMTG_LOCK_TIMEOUT - tdelta) * 1024 / (IMTG_LOCK_TIMEOUT * 2);
+}
+
+/* Add TDELTA ms to the travel time *DUR, up to IMTG_LOCK_ACTIVE. */
+static void
+imtg_dur_add(int *dur, int tdelta)
+{
+
+	*dur += tdelta;
+	if (*dur > IMTG_LOCK_ACTIVE)
+		*dur = IMTG_LOCK_ACTIVE;
+}
+
+/* Subtract TDELTA ms from the travel time *DUR, down to 0. */
+static void
+imtg_dur_sub(int *dur, int tdelta)
+{
+
+	*dur = *dur > tdelta ? *dur - tdelta : 0;
+}
+
+/*
+ * Apply the axis lock to the scroll travel *DXP, *DYP at time NOW.  This
+ * is tp_gesture_apply_scroll_constraints() of libinput in integers.
+ */
+static void
+imtg_scroll_lock(struct imtg_state *g, const struct imtg_config *cfg,
+    int *dxp, int *dyp, unsigned int now)
+{
+	long long ax, ay, len2, minv, freev;
+	int tdelta, decay;
+
+	/* Both axes unlocked means free scrolling until the fingers lift. */
+	if (g->sc_act_h && g->sc_act_v)
+		return;
+
+	tdelta = imtg_since(now, g->sc_tprev);
+	if (tdelta < 0 || tdelta > IMTG_LOCK_TIMEOUT)
+		tdelta = 0;
+	g->sc_tprev = now;
+
+	decay = imtg_decay(tdelta);
+	g->sc_vx = (int)((long long)g->sc_vx * decay / 1024) +
+	    *dxp * IMTG_VEC_SCALE;
+	g->sc_vy = (int)((long long)g->sc_vy * decay / 1024) +
+	    *dyp * IMTG_VEC_SCALE;
+
+	ax = imtg_abs(g->sc_vx);
+	ay = imtg_abs(g->sc_vy);
+	len2 = ax * ax + ay * ay;
+	/* 0.15 mm and 5 mm in vector units */
+	minv = (long long)cfg->upmm * IMTG_VEC_SCALE * 15 / 100;
+	freev = (long long)cfg->upmm * IMTG_VEC_SCALE * 5;
+
+	if (ay * 100 >= IMTG_SLOPE_30 * ax && len2 > minv * minv) {
+		imtg_dur_add(&g->sc_dur_v, tdelta);
+		if (ay * 100 >= IMTG_SLOPE_75 * ax)
+			imtg_dur_sub(&g->sc_dur_h, tdelta);
+	}
+	if (ay * 100 < IMTG_SLOPE_60 * ax && len2 > minv * minv) {
+		imtg_dur_add(&g->sc_dur_h, tdelta);
+		if (ay * 100 < IMTG_SLOPE_15 * ax)
+			imtg_dur_sub(&g->sc_dur_v, tdelta);
+	}
+
+	if (g->sc_dur_h == IMTG_LOCK_ACTIVE) {
+		g->sc_act_h = 1;
+		if (g->sc_dur_v < IMTG_LOCK_INACTIVE)
+			g->sc_act_v = 0;
+	}
+	if (g->sc_dur_v == IMTG_LOCK_ACTIVE) {
+		g->sc_act_v = 1;
+		if (g->sc_dur_h < IMTG_LOCK_INACTIVE)
+			g->sc_act_h = 0;
+	}
+
+	/* A long diagonal vector unlocks both axes. */
+	if (len2 > freev * freev && ay * 100 < IMTG_SLOPE_60 * ax &&
+	    ay * 100 >= IMTG_SLOPE_30 * ax) {
+		g->sc_act_h = 1;
+		g->sc_act_v = 1;
+	}
+
+	if (!g->sc_act_h && g->sc_act_v)
+		*dxp = 0;
+	if (g->sc_act_h && !g->sc_act_v)
+		*dyp = 0;
+
+	/* Until an axis is unlocked, the direction of the vector decides. */
+	if (!g->sc_act_h && !g->sc_act_v) {
+		if (ay * 100 >= IMTG_SLOPE_60 * ax)
+			*dxp = 0;
+		if (ay * 100 < IMTG_SLOPE_30 * ax)
+			*dyp = 0;
+	}
+}
+
+/*
+ * Handle the scroll travel DX, DY of a frame at time NOW.  The travel is
+ * held back until it reaches scroll_start.  It then seeds the vector of the
+ * axis lock.
+ */
+static void
+imtg_scroll(struct imtg_state *g, const struct imtg_config *cfg,
+    int dx, int dy, unsigned int now, struct imtg_out *out)
+{
+	long long d2, s2;
+
+	if (!g->sc_started) {
+		g->sc_holdx += dx;
+		g->sc_holdy += dy;
+		d2 = (long long)g->sc_holdx * g->sc_holdx +
+		    (long long)g->sc_holdy * g->sc_holdy;
+		s2 = (long long)cfg->scroll_start * cfg->scroll_start;
+		if (d2 < s2)
+			return;
+		g->sc_started = 1;
+		if (cfg->scroll_start > 0) {
+			g->sc_vx = g->sc_holdx * IMTG_VEC_SCALE;
+			g->sc_vy = g->sc_holdy * IMTG_VEC_SCALE;
+			g->sc_tprev = now;
+			return;
+		}
+	}
+	if (cfg->scroll_lock)
+		imtg_scroll_lock(g, cfg, &dx, &dy, now);
+	if (dx != 0 || dy != 0) {
+		imtg_emit(g, out, IMTG_ACT_SCROLL, dx, dy, 0);
+		g->scrolled = 1;
+	}
+}
+
+/*
+ * Emit pointer motion or scrolling from the centroid of the motion set at
+ * time NOW.  A delta is only computed between frames with the same members.
  */
 static void
 imtg_motion(struct imtg_state *g, const struct imtg_config *cfg,
-    struct imtg_out *out)
+    unsigned int now, struct imtg_out *out)
 {
 	unsigned int ids;
 	int n, x, y, dx = 0, dy = 0, drag;
@@ -544,11 +729,11 @@ imtg_motion(struct imtg_state *g, const struct imtg_config *cfg,
 	drag = imtg_dragging(g);
 	imtg_scroll_end(g, cfg, out);
 	if (n == 2 && !drag) {
+		if (!g->in_scroll)
+			imtg_scroll_begin(g);
 		g->in_scroll = 1;
-		if (dx != 0 || dy != 0) {
-			imtg_emit(g, out, IMTG_ACT_SCROLL, dx, dy, 0);
-			g->scrolled = 1;
-		}
+		if (dx != 0 || dy != 0)
+			imtg_scroll(g, cfg, dx, dy, now, out);
 	} else if ((n == 1 || drag) && (dx != 0 || dy != 0))
 		imtg_emit(g, out, IMTG_ACT_MOTION, dx, dy, 0);
 
@@ -598,7 +783,7 @@ imtg_frame(struct imtg_state *g, const struct imtg_config *cfg,
 	imtg_scroll_end(g, cfg, out);
 	imtg_physical(g, cfg, button, out);
 	imtg_tap_frame(g, cfg, now, out);
-	imtg_motion(g, cfg, out);
+	imtg_motion(g, cfg, now, out);
 	imtg_reap(g);
 }
 

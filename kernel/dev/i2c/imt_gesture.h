@@ -6,7 +6,8 @@
  * The engine turns assembled contact frames into pointer actions: motion,
  * button changes, scrolling and requests for a timer.  It implements palm
  * rejection, thumb rejection, disable while typing, tap to click, tap and
- * drag, clickfinger and two-finger scrolling.
+ * drag, clickfinger and two-finger scrolling with the axis lock of
+ * libinput.
  *
  * The engine is plain C without kernel or libc headers, so the same file is
  * compiled into the kernel and into a userland test program.  All times are
@@ -64,6 +65,9 @@ struct imtg_config {
 	int	dwt_ms;		/* the typing window after a key press */
 	int	clickfinger;	/* the finger count sets the click button */
 	int	jump_limit;	/* larger deltas in one frame are dropped */
+	int	scroll_start;	/* travel of two fingers that starts a scroll */
+	int	scroll_lock;	/* lock a scroll to one axis, as libinput does */
+	int	upmm;		/* pad units per mm */
 };
 
 /* One action of an imtg_out list. */
@@ -106,6 +110,14 @@ struct imtg_state {
 	int		prev_x, prev_y;	/* centroid of that set */
 	int		in_scroll;	/* two fingers are scrolling */
 	int		scrolled;	/* a scroll action was emitted */
+
+	/* the start and the axis lock of a scroll */
+	int		sc_started;	/* the fingers moved scroll_start */
+	int		sc_holdx, sc_holdy; /* the travel before the start */
+	int		sc_vx, sc_vy;	/* decayed travel, in 1/16 pad units */
+	unsigned int	sc_tprev;	/* the time of the previous travel */
+	int		sc_dur_h, sc_dur_v; /* ms of travel along each axis */
+	int		sc_act_h, sc_act_v; /* the axes that are unlocked */
 
 	/* buttons */
 	int		phys;		/* physical button state */

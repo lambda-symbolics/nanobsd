@@ -297,7 +297,9 @@ the actions of the engine into wsmouse calls.
 ** What the gestures do
 
 - One finger moves the pointer.
-- Two fingers scroll.  In scroll mode 1 the scroll is sent as
+- Two fingers scroll.  The scroll starts after the fingers have moved
+  1 mm, and the scroll is locked to one axis as in libinput.  See "The scroll
+  axis lock" below.  In scroll mode 1 the scroll is sent as
   =WSCONS_EVENT_[HV]SCROLL= events proportional to the movement.  The scroll
   ends if the fingers lift or the finger count changes.  A pair of zero events
   marks the end.  The libopeninput patch
@@ -331,6 +333,7 @@ All gesture sysctls are under =machdep.imt= and apply at once.
 | =smooth_speed=  |     100 | speed of smooth scrolling in percent                 |
 | =scroll_div=    |     100 | pad units per wheel click in scroll mode 0           |
 | =scroll_invert= |       0 | reverse the scroll direction in both modes           |
+| =scroll_lock=   |       1 | lock a scroll to one axis, as libinput does          |
 | =tap=           |       1 | tap to click                                         |
 | =drag=          |       1 | tap and drag, which delays single taps by =tap_ms=   |
 | =tap_ms=        |     180 | longest tap and the tap and drag window, in ms       |
@@ -366,3 +369,69 @@ check on the hardware:
    patch installed.  The speed may need a change of =smooth_speed=.
 5. Palm rejection.  It only works if the pad sets Confidence to 0 for palms.
 6. Disable while typing on the internal keyboard.
+
+* The scroll axis lock and the TrackPoint scroll (2026-12-30, kernel 248)
+
+The user reported three problems after kernel 242: Firefox took most
+two-finger scrolls for a sideways swipe and went back a page, the
+TrackPoint scroll with the middle button was very slow, and the touchpad
+felt slower.  Tap to click is now off in =/etc/sysctl.conf= at the request
+of the user.
+
+** Firefox took vertical scrolls for swipes
+
+Firefox starts a swipe to the previous or the next page if the first scroll
+event of a touchpad gesture is mostly horizontal.  The test is in
+=SwipeTracker::CanTriggerSwipe()=: the horizontal part must be more than
+eight times the vertical part.  Two defects made almost every first event
+horizontal:
+
+1. The engine sent the movement of the fingers on both axes, as it came.
+   libinput on Linux locks a scroll to one axis in
+   =tp_gesture_apply_scroll_constraints()=, so a vertical scroll with a
+   little sideways drift does not scroll sideways.
+2. =wsmouse_precision_scroll()= queues the horizontal and the vertical part
+   of a movement as two events, the horizontal one first.  libopeninput
+   passed each of them on as its own libinput event, so the first event of
+   a gesture contained only the horizontal part whenever the fingers moved
+   sideways at all.  The vertical part of that event was zero.
+
+The engine now has the axis lock of libinput, ported to integers.  The
+userland test compares it with the float code of libinput: on 98654 random
+frames the scroll output differs on 117 frames, all at the thresholds.  A
+scroll also starts only after the fingers have moved 1 mm.  libinput waits
+for the same distance before it decides on a gesture.  The travel before the
+start is not sent, but it seeds the vector of the lock, so that the first
+scroll event has the direction of the movement.  =machdep.imt.scroll_lock=0=
+switches the lock off.
+
+libopeninput now passes the horizontal and the vertical event of one
+movement on as one finger scroll event.  The events belong together if they
+have the same time.  =wsevent_inject()= gives every event of one call the
+same time.
+
+** The TrackPoint scroll was 400 times slower
+
+The middle-button scroll of the TrackPoint is made in =pms(4)= (a LISPBSD
+change) and is sent with =wsmouse_precision_scroll()= in TrackPoint counts.
+The libopeninput patch of 2026-12-29 turned every precision scroll event
+into finger scrolling in tenths of a libinput unit, which is the unit of
+=imt(4)=.  One TrackPoint count therefore scrolled 0.1 units instead of the
+42 units of the wheel conversion before.  It also made the TrackPoint scroll
+a touchpad gesture for Firefox, with kinetic scrolling and swipes.
+
+libopeninput now asks each mouse for its type.  Only =WSMOUSE_TYPE_TPANEL=,
+which is what =imt(4)= reports, gets finger scrolling.  The precision scroll
+events of other devices stay wheel scrolling with the old conversion.
+=userland/libopeninput/scrolltest.c= feeds both kinds of events through the
+library and checks the result.  The library of 2026-12-29 fails three of its
+five checks.
+
+** Slow finger movement was lost
+
+The pointer motion of =imt(4)= is divided by =motion_div= (3).  The division
+dropped the remainder on every frame, so a finger that moved less than 3
+units (0.1 mm) per frame did not move the pointer at all.  The remainder is
+now kept.  The pointer code did not change on 2026-12-29, so this defect is
+older and only a likely cause of the slower feel.
+
