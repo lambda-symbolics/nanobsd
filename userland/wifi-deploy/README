@@ -1,0 +1,12 @@
+Scripts used to build the wifi TUI (luciusmagn/wifi) on the Nano and to
+install it.  The source is in /root/common-lisp/wifi on the laptop.  That
+copy is not a git clone.
+
+build.sh     Build and test wifi with /usr/local/bin/sbcl and install it.
+             It does not scan.
+deploy.sh    Test, build and install wifi.
+
+test/ contains the drivers used to test the TUI loop through a pty with a
+slow fake backend (ptydrive.lisp, ptyrun.py, ptyreal.py), the incremental
+scan test (scantest-incr.lisp) and a script that times the commands
+(timecmds.sh).

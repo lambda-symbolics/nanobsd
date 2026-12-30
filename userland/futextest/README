@@ -1,0 +1,10 @@
+Tests of the futex system call of NetBSD, written while SBCL was moved to
+futexes (lambda-symbolics/sbcl, branch netbsd-futex).
+
+futextest.c          Waits and wakes with FUTEX_WAIT, FUTEX_WAKE and timeouts.
+restart.c            A FUTEX_WAKE must still wake a waiter that uses a bitset.
+dgram.c              A test of AF_LOCAL datagram sockets, used for the size
+                     limit of a datagram.
+futex-idle-test.sh   Count the wakeups of SBCL threads that are blocked for
+                     20 s.  The argument is the sbcl binary to test.
+futex-idle-test.lisp The Lisp part of futex-idle-test.sh.

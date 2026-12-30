@@ -1,0 +1,21 @@
+Tools used to debug the i915 GPU on the Nano.
+
+hangrun.sh     Reproduce the GPU hang of October 2026
+               (docs/gpu-hang-2026-10-24.org).
+rcshang.c      Print the state of the render engine (rcs0) of a hung GPU.
+ctxprobe.lisp  Clear and read back a framebuffer in the GLES context of
+               Mahogany.  It is loaded through mahoganyctl.
+gtreg.c        Read or write a 32-bit GT MMIO register through the BAR of
+               genfb.
+ggttscan.c     Print the present ranges of the global GTT.
+gputest.c      Clear an offscreen EGL surface on the render node, read it
+               back and time N frames.
+gplat.c        Measure the completion latency of N GPU requests (clear and
+               glFinish).
+dmabuf-leak.c  Test that closing an exported GEM buffer frees it (kernel 187).
+tlbtest.sh     Run the GPU TLB test (../tlbtest.c) with VA-API jobs.
+tlbsoak.sh     Run the TLB test for 30 minutes and log every stale read.
+tlbab.sh       After the soak, compare the idle rate of TLB IPIs with the
+               lazy skip switched off and on.
+tlb.d          A dtrace script that counts the calls of
+               intel_gt_invalidate_tlbs and their duration.

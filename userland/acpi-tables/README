@@ -1,0 +1,8 @@
+Tools used to copy the ACPI tables of the X1 Nano out of /dev/mem.
+
+tabdump.c    Copy every table listed in the XSDT to a file of its own.
+tabdump.py   The same in Python.  The address of the XSDT is fixed in the
+             script.
+split.c      Split an image written by acpidump -o into one file per table.
+
+The tables can be disassembled with iasl -d.

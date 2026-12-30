@@ -1,0 +1,8 @@
+Scripts used to build the SBCL installed in /usr/local/bin/sbcl on the Nano.
+The source is lambda-symbolics/sbcl, branch netbsd-futex, checked out in
+/root/common-lisp/sbcl.  The SBCL of pkgsrc in /usr/pkg/bin stays installed.
+
+build.sh     Build SBCL.  The log is written to /var/tmp/sbcl-build.log.
+verify.sh    Count the idle wakeups of blocked threads, then run the thread
+             tests of SBCL.  See ../futextest.
+install.sh   Install the build under /usr/local.
