@@ -1,0 +1,70 @@
+#+title: Crash dumps on the Nano, December 30, 2026
+
+The crash dumps in =/var/crash= on the Nano were read during a cleanup.  The
+panic message and the traceback of each dump come from the message buffer
+in the dump (=zcat netbsd.N.core.gz | strings=).
+
+| Dump | Date   | Kernel | Panic                                              | Status                              |
+|------+--------+--------+----------------------------------------------------+-------------------------------------|
+|   23 | Oct 29 |    208 | GEFS assertion "off >= start" in logappend         | analysed in post-resume-corruption.org, fixed |
+|   24 | Oct 30 |    218 | protection fault in __i915_request_create          | test kernel of the crash audit      |
+|   25 | Oct 30 |    219 | cpu3 heart stopped beating                         | test kernel of the crash audit      |
+|   26 | Nov 5  |    227 | page fault (cr2 0x8) in sysmonioctl_power          | not analysed                        |
+|   27 | Nov 23 |    231 | page fault (cr2 0x50) in free_scratch, 40 s after boot | not analysed                    |
+|   28 | Nov 26 |    231 | the same fault as dump 27, 26 s after boot         | not analysed                        |
+|   29 | Dec 15 |    238 | no panic message in the message buffer             | not readable                        |
+|   30 | Dec 15 |    238 | no panic message in the message buffer             | not readable                        |
+
+Dumps 20 to 22 were deleted on December 30.  They are analysed in
+[[file:post-resume-corruption.org][post-resume-corruption.org]].
+
+* Dump 26: powerd and the sysmon power device
+The fault happened while the sysmon power ioctl released an event
+dictionary.  The ioctl is used by powerd(8) to read the power events.
+
+#+begin_example
+  vpanic() at netbsd:vpanic+0x171
+  panic() at netbsd:panic+0x3c
+  trap() at netbsd:trap+0xb32
+  --- trap (number 6) ---
+  rb_tree_reparent_nodes.constprop.0() at netbsd:rb_tree_reparent_nodes.constprop.0+0x26
+  _prop_dict_keysym_free() at netbsd:_prop_dict_keysym_free+0x1b
+  prop_object_release() at netbsd:prop_object_release+0x9c
+  prop_dictionary_remove() at netbsd:prop_dictionary_remove+0xb4
+  sysmonioctl_power() at netbsd:sysmonioctl_power+0x121
+  cdev_ioctl() at netbsd:cdev_ioctl+0x9b
+  spec_ioctl() at netbsd:spec_ioctl+0x59
+  VOP_IOCTL() at netbsd:VOP_IOCTL+0x47
+  vn_ioctl() at netbsd:vn_ioctl+0xaa
+  sys_ioctl() at netbsd:sys_ioctl+0x4ca
+  syscall() at netbsd:syscall+0x9a
+#+end_example
+
+* Dumps 27 and 28: the first GPU context after boot
+Both dumps have the same fault address.  gen8_ppgtt_create failed while
+the first GPU context was created, and its error path called free_scratch,
+which read a NULL pointer at offset 0x50.
+
+#+begin_example
+  vpanic() at netbsd:vpanic+0x171
+  panic() at netbsd:panic+0x3c
+  trap() at netbsd:trap+0xb32
+  --- trap (number 6) ---
+  free_scratch() at netbsd:free_scratch+0x86
+  gen8_ppgtt_create() at netbsd:gen8_ppgtt_create+0x1a8
+  i915_ppgtt_create() at netbsd:i915_ppgtt_create+0x2b
+  i915_gem_create_context() at netbsd:i915_gem_create_context+0x308
+  i915_gem_context_open() at netbsd:i915_gem_context_open+0x5d
+  i915_gem_open() at netbsd:i915_gem_open+0x9e
+  drm_file_alloc() at netbsd:drm_file_alloc+0x16c
+  drm_open() at netbsd:drm_open+0xfe
+  cdev_open() at netbsd:cdev_open+0x12a
+  spec_open() at netbsd:spec_open+0x1e8
+  VOP_OPEN() at netbsd:VOP_OPEN+0x3e
+#+end_example
+
+* Dumps 29 and 30
+The message buffer in these dumps contains only the boot messages up to
+5.5 s.  The copies of the kernel that savecore(8) wrote with them are empty
+files, and kernel 238 was deleted on December 30.  A rebuild of kernel 238
+from the nanobsd history is needed to read these dumps with gdb.
