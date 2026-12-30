@@ -2,7 +2,7 @@
 # codecdump [codecid] : dump codec state through raw verbs. Read-only except SET_COEF_INDEX (0x500),
 # which only selects which coefficient GET_PROC_COEF reads.
 PATH=/sbin:/usr/sbin/:/bin:/usr/bin; export PATH
-C=${1:-0}; V=/var/tmp/hdaverb
+C=${1:-0}; V=/usr/local/sbin/hdaverb
 sub=$($V $C 1 0xF00 4); start=$(( (0x$sub >> 16) & 0xff )); n=$(( 0x$sub & 0xff ))
 echo "afg nid 1: subnodes start=$start n=$n power=$($V $C 1 0xF05 0) gpio data=$($V $C 1 0xF15 0) mask=$($V $C 1 0xF16 0) dir=$($V $C 1 0xF17 0) gpiocnt=$($V $C 1 0xF00 0x11)"
 i=$start; while [ $i -lt $((start+n)) ]; do

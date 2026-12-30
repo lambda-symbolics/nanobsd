@@ -7,7 +7,7 @@
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/bin
 label=${1:?label}
 log=/var/tmp/brnstest-$label.log
-blprobe=/var/tmp/blprobe/blprobe
+blprobe=/usr/local/sbin/blprobe
 module=/var/tmp/brnsprobe/brnsprobe.kmod
 mhcu() {
 	MAHOGANY_SOCKET=/var/run/user/1000/mahogany.sock /usr/local/bin/mhcu "$@"

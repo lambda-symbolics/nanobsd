@@ -6,7 +6,7 @@
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/bin
 lpm() {
 	for o in 0xc80 0xc8c; do
-		/var/tmp/memread 0xfe001000 $o | awk '{ print $3 }'
+		/usr/local/sbin/memread 0xfe001000 $o | awk '{ print $3 }'
 	done | tr '\n' ' '
 }
 a=$(lpm)

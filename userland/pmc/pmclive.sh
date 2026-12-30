@@ -10,7 +10,7 @@ or0=0; or1=0; or2=0; or3=0; or4=0; or5=0
 while [ $i -lt $n ]; do
 	k=0
 	for o in 0xc5c 0xc60 0xc64 0xc68 0xc6c 0xc70; do
-		v=$(/var/tmp/memread 0xfe001000 $o | awk '{print substr($3,3)}')
+		v=$(/usr/local/sbin/memread 0xfe001000 $o | awk '{print substr($3,3)}')
 		eval "a=\$and$k; r=\$or$k"
 		a=$(printf '%x' $((0x$a & 0x$v))); r=$(printf '%x' $((0x$r | 0x$v)))
 		eval "and$k=$a; or$k=$r"

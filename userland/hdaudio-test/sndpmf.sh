@@ -7,10 +7,10 @@ mixerctl -w outputs.master=0 >/dev/null
 /usr/bin/audioplay -d /dev/audio0 -f -e slinear_le -P 16 -s 48000 -c 2 tone90.raw > ap.out 2>&1 &
 AP=$!
 sleep 2
-/var/tmp/ringcap 1 >/dev/null 2>&1; cp /var/tmp/ring.raw pmf.before
+/usr/local/sbin/ringcap 1 >/dev/null 2>&1; cp /var/tmp/ring.raw pmf.before
 /sbin/drvctl -S audio0; echo "suspend $?"; sleep 1; /sbin/drvctl -R audio0; echo "resume $?"
 sleep 1
-/var/tmp/ringcap 1 >/dev/null 2>&1; cp /var/tmp/ring.raw pmf.after
+/usr/local/sbin/ringcap 1 >/dev/null 2>&1; cp /var/tmp/ring.raw pmf.after
 ps -o lstate,wchan -p $AP | tail -1
 # On a kernel with the bug the close drains a skipped track: do not wait.
 kill -9 $AP

@@ -12,19 +12,19 @@ echo "base=$base"
 wr 0x54 $(printf '0x%x' $((0x$pm & ~3)))
 sleep 1
 echo "PMCSR now $(rd 0x54)"
-g=$(/var/tmp/memread $base 0x8 | awk '{print $3}')
-c=$(/var/tmp/memread $base 0x4c | awk '{print $3}')
-r=$(/var/tmp/memread $base 0x5c | awk '{print $3}')
-i=$(/var/tmp/memread $base 0x20 | awk '{print $3}')
+g=$(/usr/local/sbin/memread $base 0x8 | awk '{print $3}')
+c=$(/usr/local/sbin/memread $base 0x4c | awk '{print $3}')
+r=$(/usr/local/sbin/memread $base 0x5c | awk '{print $3}')
+i=$(/usr/local/sbin/memread $base 0x20 | awk '{print $3}')
 echo "GCTL=$g CORBword=$c RIRBword=$r INTCTL=$i"
 case $g in 0xffffffff) echo "MMIO not readable: restore D3"; wr 0x54 0x$pm; exit 1;; esac
-/var/tmp/memwrite $base 0x20 0
-/var/tmp/memwrite $base 0x4c $(printf '0x%x' $(( c & ~0x2 )))
-/var/tmp/memwrite $base 0x5c $(printf '0x%x' $(( r & ~0x7 )))
+/usr/local/sbin/memwrite $base 0x20 0
+/usr/local/sbin/memwrite $base 0x4c $(printf '0x%x' $(( c & ~0x2 )))
+/usr/local/sbin/memwrite $base 0x5c $(printf '0x%x' $(( r & ~0x7 )))
 sleep 1
-/var/tmp/memwrite $base 0x8 $(printf '0x%x' $(( g & ~0x1 )))
+/usr/local/sbin/memwrite $base 0x8 $(printf '0x%x' $(( g & ~0x1 )))
 sleep 1
-echo "GCTL after: $(/var/tmp/memread $base 0x8 | awk '{print $3}')"
+echo "GCTL after: $(/usr/local/sbin/memread $base 0x8 | awk '{print $3}')"
 wr 0x54 0x$pm
 sleep 1
 echo "PMCSR restored $(rd 0x54)"
