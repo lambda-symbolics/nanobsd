@@ -1,19 +1,19 @@
-#+title: The sensor hub and S0i3 on the Nano, December 30, 2026
+#+title: S0i3 on the Nano: the sensor hub and HD Audio, December 30, 2026
 
 * Summary
 - The PMC of the Nano has two low-power modes enabled by the firmware:
-  S0i2.0 (mode 0) and S0i3.0 (mode 3).  All suspends reached only S0i2.0.
-  S0i3.0 also turns off the main PLL and the fast crystal oscillator.
-- The firmware of the Integrated Sensor Hub (ISH) starts at power-on and
-  waits for a host driver.  NetBSD had no such driver, so the ISH did not
-  give its low-power request (ISH_REQ), which S0i3.0 requires.
-- Kernel 244 adds ish(4).  The driver starts the ISH firmware and reports
-  the suspend state to it.  The ACPI power tables no longer put the ISH in
-  D3 if a driver is attached to it.
-- With ish(4), ISH_REQ is met in every suspend, and the PPFEAR registers
-  show the ISH as power gated.  S0i3.0 is still not reached.  Bit 29 of
-  the power-gating word is still not met.  Its IP has no name in any
-  public source.
+  S0i2.0 (mode 0) and S0i3.0 (mode 3).  Before kernel 246, all suspends
+  reached only S0i2.0.  S0i3.0 also turns off the main PLL and the fast
+  crystal oscillator.
+- Two IPs blocked S0i3.0: the Integrated Sensor Hub (ISH) and HD Audio.
+- The ISH firmware waits for a host driver after power-on.  Kernel 244 adds
+  ish(4), which starts the firmware, so that the ISH gives its low-power
+  request (ISH_REQ).
+- hdaudio(4) put the controller in D3hot with the link out of reset.  In
+  that state the PCH does not power gate HD Audio.  Kernel 246 puts the link
+  in reset before D3 (=hw.hdaudio.link_reset=).
+- With both changes and Wi-Fi suspended, a 10-minute hold spent 585 s in
+  S0i3.0.
 
 * The low-power modes of the PMC
 The registers are in the PMC at 0xfe000000.  The offsets come from the
@@ -82,6 +82,7 @@ Holds with =s0ix-lpm.sh=, on battery, lid open, panel blanked:
 |    244 |  603 s | kept      |    1.074* |     0.202 |  512 s |      0 | cc7fe3ef 3d1ffaed    |
 |    244 |  606 s | suspended |    0.950* |     0.155 |  455 s |      0 | cc7fe3ef 3d1ffaed    |
 |    244 | 1802 s | kept      |     0.958 |     0.196 | 1758 s |      0 | cc7fe3ef 3d1ffaed    |
+|    246 | 1802 s | kept      |     0.938 |     0.163 |  493 s | 1209 s | ec7fe3ef 3d1ffaed    |
 
 The battery values marked with * come from 10-minute holds.  The gauge
 reports steps of 0.01 Wh, so these values have an error of about 0.06 W.
@@ -93,14 +94,22 @@ The 30-minute holds of kernels 243 and 244 drew the same power, within the
 0.02 W resolution of the gauge.  The sensor hub requirement alone does not
 change the suspend power, because the PMC still does not enter S0i3.0.
 
-* What still blocks S0i3.0
+On kernel 246 the PMC spent 1209 s of a 30-minute hold in S0i3.0, with
+Wi-Fi kept.  The rest of the hold was S0i2.0, probably while the Wi-Fi block
+was active.  The package power dropped by about 0.035 W.  The battery power
+dropped by 0.02 W at most, which is the resolution of the gauge.  So S0i3.0
+does not explain the 0.2 W step of early December
+([[file:suspend-drain-2026-12-29.org][suspend drain notes]]).  Most of the
+suspend power is drawn outside the SoC.
+
+* What blocked S0i3.0 on kernel 244
 The requirements of mode 3 that are not met in the latch of kernel 244:
 
 - Word 0, bits 3, 17, 23 and 25.  Bit 23 is MainPLL_OFF and bit 25 is
   Fast_XTAL_Osc_OFF.  These two only turn off in S0i3, so they are results
   and not causes.  Bits 3 and 17 have no name.  On later PCHs, bits 0–7
   are clock partitions and bit 17 is XTAL_AGGR_OFF, which are also results.
-- Word 1, bit 29.  This is a power-gating bit without a name.
+- Word 1, bit 29.  This is a power-gating bit without a name in Linux.
 
 The following runtime changes did not change word 1 bit 29:
 
@@ -113,7 +122,9 @@ At runtime PPFEAR shows these IPs as not gated, with USB-C cold and the
 PCH xHCI suspended: PMC, OPI-DMI, HDA_PGD0, HDA_PGD3, LPSS, the sideband
 routers, PSF1–3, CNVI, NPK_AON and RES_66.  NPK_AON is the always-on part
 of the Intel Trace Hub, which is hidden from the PCI bus.  RES_66 has no
-name.  These two are candidates for bit 29.
+name.  These two were the candidates for bit 29.  HDA_PGD0 and HDA_PGD3
+were not suspected, because the HD Audio controller was in D3.  Bit 29
+turned out to be HD Audio (see below).
 
 The NVMe drive is not a candidate.  Its link to the CPU root port (0:6:0)
 has ASPM L1 with the L1.1 and L1.2 substates enabled at both ends, LTR and
@@ -122,3 +133,59 @@ clock power management are enabled, and APST puts the drive in PS4
 expects the root port to stay in D0 during a suspend.  No PCH IP reported a
 latency requirement in the PMC LTR registers (0x1b60–0x1bf4) while the
 machine was awake.
+
+* The latch at the S0i2.0 entry (kernel 245)
+The freeze latched the status words at the first C10 entry of the hold.
+That latch contains bits that are settled later: word 0 bit 1 was unmet for
+mode 0 too, although the PMC entered mode 0 for 97 % of the hold.
+
+Kernel 245 adds =hw.acpi.sleep.freeze_latch=.  The value 0 keeps the C10
+latch.  The value N latches the words at the first entry of mode N - 1, so
+1 latches them at the S0i2.0 entry.  The printed latch line ends with
+=latch=N=.
+
+In a latch at the S0i2.0 entry, every requirement of mode 0 is met, apart
+from word 5.  Word 5 contains the wake signals, and it is unmet for mode 0 in
+every latch.  So this latch is a real snapshot of the deepest state.
+
+| Hold (600 s, kernel 245)  | Word 0   | Word 1   | Word 4   | Unmet for mode 3              | S0i3.0 |
+|---------------------------+----------+----------+----------+-------------------------------+--------|
+| Wi-Fi kept                | f57c0276 | 8c7fe3ef | 3d3ffaad | w0 3 17 23 25, w1 29 30, w4 6 |    0 s |
+| Wi-Fi suspended           | f57c0276 | cc7fe3ef | 3d3ffaed | w0 3 17 23 25, w1 29          |    0 s |
+| Wi-Fi suspended, HDA link | f7fc0276 | ec7fe3ef | 3d3ffaed | (mode 3 was entered)          |  585 s |
+| in reset                  |          |          |          |                               |        |
+
+Word 4 bit 6 is CNVI_REQ, the low-power request of the Wi-Fi block.  Word 1
+bit 30 is set together with it, so bit 30 is probably the power gating of
+the Wi-Fi block.  It is unmet only if the Wi-Fi block is active at the
+moment of the latch.
+
+* The HD Audio link (kernel 246)
+Word 1 bit 29 is the power gating of HD Audio.
+
+Since September, hdaudio(4) has put the controller in D3hot with the link
+out of reset (CRST set), so that the codecs keep their state.  In that
+state the PCH does not power gate HD Audio: PPFEAR showed HDA_PGD0 and
+HDA_PGD3 on whenever the machine was awake, and in every suspend.  The
+buzz after a resume was not caused by a link reset.  The buzz also
+appeared after resumes that kept the link, and kernels 125 and 227 cure it
+with the COEF walk and a power cycle of the controller.
+
+The test on kernel 245 was done without a driver change.  While hdaudio0
+was suspended, the PCI function was put in D0 through PMCSR, the command
+rings were stopped, CRST was cleared through =/dev/mem=, and the function
+was put back in D3.  PPFEAR then showed HDA_PGD0 and HDA_PGD3 gated.  The
+next hold reached S0i3.0 for 585 s of 600 s.  The resume found the link in
+reset and reset it ("controller lost its state, resetting").
+
+Kernel 246 does this in the driver.  =hw.hdaudio.link_reset= (default 1)
+makes the runtime suspend and the system suspend clear CRST before D3.  The
+next resume resets the link, and hdafg(4) programs the codecs again, as at
+attach.  The Intel display codec is programmed again at the next open of its
+audio device, because its commands time out while the display is off.
+
+On kernel 246 at idle, PPFEAR shows HD Audio gated.  One second of playback
+resumed the controller with no command timeouts, and the controller was
+gated again 10 s later.  It is not known yet if a codec reset at each start
+of playback after 10 idle seconds makes a click.
+
