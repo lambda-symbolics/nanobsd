@@ -1,0 +1,124 @@
+#+title: The sensor hub and S0i3 on the Nano, December 30, 2026
+
+* Summary
+- The PMC of the Nano has two low-power modes enabled by the firmware:
+  S0i2.0 (mode 0) and S0i3.0 (mode 3).  All suspends reached only S0i2.0.
+  S0i3.0 also turns off the main PLL and the fast crystal oscillator.
+- The firmware of the Integrated Sensor Hub (ISH) starts at power-on and
+  waits for a host driver.  NetBSD had no such driver, so the ISH did not
+  give its low-power request (ISH_REQ), which S0i3.0 requires.
+- Kernel 244 adds ish(4).  The driver starts the ISH firmware and reports
+  the suspend state to it.  The ACPI power tables no longer put the ISH in
+  D3 if a driver is attached to it.
+- With ish(4), ISH_REQ is met in every suspend, and the PPFEAR registers
+  show the ISH as power gated.  S0i3.0 is still not reached.  Bit 29 of
+  the power-gating word is still not met.  Its IP has no name in any
+  public source.
+
+* The low-power modes of the PMC
+The registers are in the PMC at 0xfe000000.  The offsets come from the
+Linux driver intel_pmc_core (core.h and tgl.c).
+
+| Offset | Content                                                  |
+|--------+----------------------------------------------------------|
+| 0x1c78 | Enabled modes.  0x9 on the Nano: modes 0 and 3.           |
+| 0x1c80 | Residency of mode N at 0x1c80 + 4N, in steps of 30.5 us.  |
+| 0x1c3c | Six status words latched at the last entry.               |
+| 0x1c5c | The same six status words, live.                          |
+| 0x1d90 | PPFEAR: one bit for each PCH IP, set if the IP is gated.  |
+
+=sysctl -w hw.acpi.sleep.pmcreqs=1= prints the requirements of the eight
+modes to dmesg.  They are six words for each mode, in the same layout as
+the status words.  Word 0 contains the clock sources, word 1 the power
+gating, word 2 the D3 states, word 3 the VNN requests, word 4 other
+requests and word 5 the wake signals.
+
+The tools in =userland/pmc= read these registers from user space.
+
+* The sensor hub
+The ISH is at 0:18:0 (PCI ID 8086:a0fc).  Its firmware status register
+(BAR 0 + 0x34) contained 0x4838.  Bits 15–12 are the firmware state, and
+state 4 means "waiting for a host".  The live status word 4 had bit 7
+(ISH_REQ) clear, with the ISH in D0 and with the ISH in D3.
+
+The Linux driver intel-ish-hid starts the firmware with a reset handshake
+and a host bus start.  At a suspend to idle it sends the suspend state to
+the system state client of the firmware.  The firmware then enters D0i3,
+and the PCI function stays in D0.
+
+ish(4) (=kernel/dev/pci/ish.c=) does the same steps and does not connect to
+any sensor:
+
+1. It sets the host-ready bit, enables the interrupt and the DMA bit, and
+   sends a reset notification.
+2. It waits for the reset acknowledgement and for the ready bits of the
+   firmware.
+3. It sends the host bus start request and waits for the response.
+4. It sends the system states in =hw.ish0.states= (default 3, which is
+   suspend and connected standby) to the system state client.
+
+If the firmware resets itself, the driver acknowledges the reset and does
+the steps 2–4 again.  =hw.ish0.fwsts= contains the firmware status
+register.  =kernel/modules/ish= builds the driver as a module for tests
+without a reboot.
+
+After the start, the firmware state is 0xf ("sensor app running").  ISH_REQ
+is set at runtime with either value of =hw.ish0.states=.  So the start of
+the firmware is the part that matters.
+
+Before kernel 244, =hw.acpi.sleep.idle_d3= and the freeze put the ISH in
+D3cold.  A D3 transition resets the firmware, which then waits for a host
+again.  A test with the module on kernel 243 showed that: ISH_REQ was
+clear in the latch of the hold, and the driver restarted the firmware after
+the resume.  Kernel 244 marks the ISH entries in both tables with
+=ADRPWR_UNBOUND=, so that they are skipped if a driver is attached.
+
+* Results
+Holds with =s0ix-lpm.sh=, on battery, lid open, panel blanked:
+
+| Kernel | Hold   | Wi-Fi     | Battery W | Package W | S0i2.0 | S0i3.0 | Latch word 1, word 4 |
+|--------+--------+-----------+-----------+-----------+--------+--------+----------------------|
+|    243 | 1803 s | kept      |     0.938 |     0.202 | 1757 s |      0 | c47fe3ef 3d1ffa6d    |
+|    244 |  603 s | kept      |    1.074* |     0.202 |  512 s |      0 | cc7fe3ef 3d1ffaed    |
+|    244 |  606 s | suspended |    0.950* |     0.155 |  455 s |      0 | cc7fe3ef 3d1ffaed    |
+|    244 | 1802 s | kept      |     0.958 |     0.196 | 1758 s |      0 | cc7fe3ef 3d1ffaed    |
+
+The battery values marked with * come from 10-minute holds.  The gauge
+reports steps of 0.01 Wh, so these values have an error of about 0.06 W.
+
+With ish(4), bit 7 of word 4 (ISH_REQ) and bit 27 of word 1 are set.  Bit
+27 has no name in Linux.  It is probably the power gating of the ISH.
+
+The 30-minute holds of kernels 243 and 244 drew the same power, within the
+0.02 W resolution of the gauge.  The sensor hub requirement alone does not
+change the suspend power, because the PMC still does not enter S0i3.0.
+
+* What still blocks S0i3.0
+The requirements of mode 3 that are not met in the latch of kernel 244:
+
+- Word 0, bits 3, 17, 23 and 25.  Bit 23 is MainPLL_OFF and bit 25 is
+  Fast_XTAL_Osc_OFF.  These two only turn off in S0i3, so they are results
+  and not causes.  Bits 3 and 17 have no name.  On later PCHs, bits 0–7
+  are clock partitions and bit 17 is XTAL_AGGR_OFF, which are also results.
+- Word 1, bit 29.  This is a power-gating bit without a name.
+
+The following runtime changes did not change word 1 bit 29:
+
+- suspending xhci1 or dwiic0
+- D3hot on the telemetry function (0:10:0), the shared SRAM (0:20:2) and
+  the Dynamic Tuning function (0:4:0)
+- a hold with Wi-Fi suspended
+
+At runtime PPFEAR shows these IPs as not gated, with USB-C cold and the
+PCH xHCI suspended: PMC, OPI-DMI, HDA_PGD0, HDA_PGD3, LPSS, the sideband
+routers, PSF1–3, CNVI, NPK_AON and RES_66.  NPK_AON is the always-on part
+of the Intel Trace Hub, which is hidden from the PCI bus.  RES_66 has no
+name.  These two are candidates for bit 29.
+
+The NVMe drive is not a candidate.  Its link to the CPU root port (0:6:0)
+has ASPM L1 with the L1.1 and L1.2 substates enabled at both ends, LTR and
+clock power management are enabled, and APST puts the drive in PS4
+(4 mW) after 100 ms.  The firmware returns 0 from =PEG0._S0W=, so it
+expects the root port to stay in D0 during a suspend.  No PCH IP reported a
+latency requirement in the PMC LTR registers (0x1b60–0x1bf4) while the
+machine was awake.

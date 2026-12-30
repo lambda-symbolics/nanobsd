@@ -1,0 +1,13 @@
+Tools used to read the low-power state of the PMC on the X1 Nano.  They
+were run from /var/tmp on the laptop.  The PMC registers are at 0xfe000000.
+
+memread.c    Print the 32-bit word at PHYS + OFFSET through /dev/mem:
+             memread PHYS OFFSET.  OFFSET can be larger than a page.
+             Build with cc -o memread memread.c.
+pmclive.sh   Print the live low-power status words (0x1c5c-0x1c70), as the
+             bits set in all samples and the bits set in any sample.
+ppfear.sh    Print the PCH IPs that are not power gated (PPFEAR, 0x1d90).
+s0ix-lpm.sh  Run s0ix-ac and add the residency counters of S0i2.0 and
+             S0i3.0, read before and after the hold, to its report.
+
+See docs/sensor-hub-s0i3.org.
