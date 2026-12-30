@@ -186,6 +186,22 @@ audio device, because its commands time out while the display is off.
 
 On kernel 246 at idle, PPFEAR shows HD Audio gated.  One second of playback
 resumed the controller with no command timeouts, and the controller was
-gated again 10 s later.  It is not known yet if a codec reset at each start
-of playback after 10 idle seconds makes a click.
+gated again 10 s later.  Silent playback across a 20 s suspend continued
+after the resume at 100 interrupts a second, and audioplay(1) exited with
+0 after 81 s.  It is not known yet if a codec reset at each start of
+playback after 10 idle seconds makes a click.
+
+The link reset also lowers the power while the machine is awake.  Awake
+idle with the panel off, 10 minutes for each value, on battery:
+
+| =link_reset= | PPFEAR HD Audio | Battery W (EC rate) | Package W |
+|--------------+-----------------+---------------------+-----------|
+|            1 | gated           |               0.950 |     0.191 |
+|            0 | HDA_PGD0, PGD3  |               0.993 |     0.363 |
+|            1 | gated           |               0.947 |     0.168 |
+|            0 | HDA_PGD0, PGD3  |               0.999 |     0.196 |
+
+The battery power is about 0.05 W lower with the link in reset.  The
+package value of 0.363 W is probably disturbed by other activity, because
+the other window with the link kept drew 0.196 W.
 
