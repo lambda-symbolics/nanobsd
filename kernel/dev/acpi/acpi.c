@@ -116,6 +116,7 @@ __KERNEL_RCSID(0, "$NetBSD: acpi.c,v 1.303.2.1 2026/06/27 10:46:19 martin Exp $"
 #include <sys/mutex.h>
 #include <sys/kthread.h>
 #include <sys/proc.h>
+#include <sys/reboot.h>
 #include <sys/lwp.h>
 #include <sys/cpu.h>
 #include <sys/condvar.h>
@@ -280,6 +281,13 @@ static int		acpi_freeze_ltr_ignore;
  * C10 entry of the hold, N (1-8) at the first entry of low-power mode N - 1.
  */
 static int		acpi_freeze_latch;
+/*
+ * hw.acpi.sleep.trace: if it is 1, the kernel prints the per-device lines of
+ * a suspend and of the idle D3 policy, the CST_CFG readback, the LTR mask
+ * and the LPS0 constraints.  The default is 1 on a verbose boot and 0
+ * otherwise.  Errors and the summary of a hold are printed in both cases.
+ */
+static int		acpi_sleep_trace;
 static int		acpi_freeze_storage;
 static int		acpi_freeze_keep_net;
 /*
@@ -1874,6 +1882,12 @@ SYSCTL_SETUP(sysctl_acpi_setup, "sysctl hw.acpi subtree setup")
 	    "freeze_ltr_ignore", SYSCTL_DESCR("Ignore Tiger Lake IP LTRs during s2idle"),
 	    NULL, 0, &acpi_freeze_ltr_ignore, 0, CTL_CREATE, CTL_EOL);
 
+	acpi_sleep_trace = (boothowto & AB_VERBOSE) != 0;
+	(void)sysctl_createv(NULL, 0, &snode, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "trace", SYSCTL_DESCR("Print the per-device lines of a suspend and of the idle D3 policy"),
+	    NULL, 0, &acpi_sleep_trace, 0, CTL_CREATE, CTL_EOL);
+
 	(void)sysctl_createv(NULL, 0, &snode, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT,
 	    "freeze_latch", SYSCTL_DESCR("PMC status latch of a hold: 0 at C10 entry, N at the entry of low-power mode N-1"),
@@ -2670,7 +2684,7 @@ acpi_lps0_dsm(const uint8_t *uuid, int rev, int func, bool query)
 
 	rv = AcpiEvaluateObject(acpi_lps0_handle, __UNCONST("_DSM"), &list,
 	    query ? &buf : NULL);
-	if (!query || ACPI_FAILURE(rv))
+	if (ACPI_FAILURE(rv) || (!query && acpi_sleep_trace))
 		aprint_normal_dev(acpi_softc->sc_dev,
 		    "LPS0: %s _DSM rev %d function %d: %s\n",
 		    uuid == acpi_lps0_uuid_msft ? "Microsoft" : "Intel",
@@ -2811,7 +2825,7 @@ acpi_lps0_dump_constraints(void)
 	ACPI_OBJECT args[4];
 	ACPI_BUFFER cb = { ACPI_ALLOCATE_BUFFER, NULL };
 
-	if ((acpi_lps0_intel_mask & (1U << 1)) == 0)
+	if ((acpi_lps0_intel_mask & (1U << 1)) == 0 || !acpi_sleep_trace)
 		return;
 	args[0].Type = ACPI_TYPE_BUFFER;
 	args[0].Buffer.Length = 16;
@@ -3306,9 +3320,10 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 			if (ap->ap_changed == NULL)
 				continue;
 			ok = acpi_power_set(ap->ap_changed, ap->ap_previous);
-			aprint_normal_dev(sc->sc_dev,
-			    "%s: restore adr=0x%x D%d -> %d\n", what,
-			    ap->ap_adr, ap->ap_previous, (int)ok);
+			if (!ok || acpi_sleep_trace)
+				aprint_normal_dev(sc->sc_dev,
+				    "%s: restore adr=0x%x D%d -> %d\n", what,
+				    ap->ap_adr, ap->ap_previous, (int)ok);
 			if (ap->ap_saved) {
 				id = pci_conf_read(ap->ap_pc, ap->ap_tag,
 				    PCI_ID_REG);
@@ -3389,10 +3404,12 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 				device_t gdv = acpi_pcidev_find_dev(ad);
 
 				if (gdv != NULL) {
-					aprint_normal_dev(sc->sc_dev,
-					    "%s: adr=0x%x has %s, skipped\n",
-					    what, ap->ap_adr,
-					    device_xname(gdv));
+					if (acpi_sleep_trace)
+						aprint_normal_dev(sc->sc_dev,
+						    "%s: adr=0x%x has %s, "
+						    "skipped\n", what,
+						    ap->ap_adr,
+						    device_xname(gdv));
 					ap->ap_state = ADRPWR_BOUND;
 					break;
 				}
@@ -3415,10 +3432,14 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 				 */
 				if (gdv != NULL &&
 				    (device_is_active(gdv) || populated)) {
-					aprint_normal_dev(sc->sc_dev,
-					    "%s: adr=0x%x %s is %s, skipped\n",
-					    what, ap->ap_adr, device_xname(gdv),
-					    populated ? "populated" : "active");
+					if (acpi_sleep_trace)
+						aprint_normal_dev(sc->sc_dev,
+						    "%s: adr=0x%x %s is %s, "
+						    "skipped\n", what,
+						    ap->ap_adr,
+						    device_xname(gdv),
+						    populated ? "populated" :
+						    "active");
 					ap->ap_state = ADRPWR_SKIPPED;
 					break;
 				}
@@ -3427,9 +3448,10 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 			old = ACPI_STATE_ERROR;
 			if (!acpi_power_get(ad->ad_handle, &old) ||
 			    old == target) {
-				aprint_normal_dev(sc->sc_dev,
-				    "%s: ACPI adr=0x%x current=%d skipped\n",
-				    what, ap->ap_adr, old);
+				if (old != target || acpi_sleep_trace)
+					aprint_normal_dev(sc->sc_dev,
+					    "%s: ACPI adr=0x%x current=%d "
+					    "skipped\n", what, ap->ap_adr, old);
 				ap->ap_state = old == target ? ADRPWR_ALREADY :
 				    ADRPWR_FAILED;
 				break;
@@ -3473,11 +3495,13 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 			ok = nops3 ? acpi_power_set_flags(ad->ad_handle, target,
 			    ACPI_POWER_NOPS3) : acpi_power_set(ad->ad_handle,
 			    target);
-			aprint_normal_dev(sc->sc_dev,
-			    "%s: acpi_power_set adr=0x%x D%d%s%s -> %d\n",
-			    what, ap->ap_adr, target == ACPI_STATE_D3_COLD ?
-			    3 : target, target == ACPI_STATE_D3_COLD ?
-			    "cold" : "", nops3 ? " (no _PS3)" : "", (int)ok);
+			if (!ok || acpi_sleep_trace)
+				aprint_normal_dev(sc->sc_dev,
+				    "%s: acpi_power_set adr=0x%x D%d%s%s -> "
+				    "%d\n", what, ap->ap_adr,
+				    target == ACPI_STATE_D3_COLD ? 3 : target,
+				    target == ACPI_STATE_D3_COLD ? "cold" : "",
+				    nops3 ? " (no _PS3)" : "", (int)ok);
 			ap->ap_state = ok ? ADRPWR_APPLIED : ADRPWR_FAILED;
 			break;
 		}
@@ -3736,10 +3760,11 @@ acpi_enter_freeze(void)
 			break;
 		}
 		suspended[nsuspended++] = curdev;
-		if (pmf_device_suspend(curdev, PMF_Q_NONE))
-			aprint_normal("s2idle: suspend %s\n",
-			    device_xname(curdev));
-		else {
+		if (pmf_device_suspend(curdev, PMF_Q_NONE)) {
+			if (acpi_sleep_trace)
+				aprint_normal("s2idle: suspend %s\n",
+				    device_xname(curdev));
+		} else {
 			aprint_normal("s2idle: suspend %s FAILED\n",
 			    device_xname(curdev));
 			suspend_failed = true;
@@ -3776,10 +3801,11 @@ acpi_enter_freeze(void)
 		struct cpu_info *ci;
 		CPU_INFO_ITERATOR cii;
 		for (CPU_INFO_FOREACH(cii, ci))
-			aprint_normal_dev(sc->sc_dev,
-			    "s2idle: cpu%u CST_CFG readback=0x%jx\n",
-			    cpu_index(ci),
-			    (uintmax_t)acpi_cstcfg_readback[cpu_index(ci)]);
+			if (acpi_sleep_trace)
+				aprint_normal_dev(sc->sc_dev,
+				    "s2idle: cpu%u CST_CFG readback=0x%jx\n",
+				    cpu_index(ci), (uintmax_t)
+				    acpi_cstcfg_readback[cpu_index(ci)]);
 	}
 #endif
 	/* Match the Intel PMC suspend policy, with restoration before device resume. */
@@ -3787,8 +3813,10 @@ acpi_enter_freeze(void)
 	    ACPI_SUCCESS(AcpiOsReadMemory(0xfe001b0c, &ltr_saved, 32)))
 		ltr_changed = ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001b0c,
 		    ltr_saved | 0x007fffff, 32));
-	aprint_normal_dev(sc->sc_dev, "s2idle: LTR ignore requested=%d applied=%d\n",
-	    acpi_freeze_ltr_ignore, ltr_changed);
+	if (acpi_sleep_trace)
+		aprint_normal_dev(sc->sc_dev,
+		    "s2idle: LTR ignore requested=%d applied=%d\n",
+		    acpi_freeze_ltr_ignore, ltr_changed);
 	h_tsc0 = acpi_s0_rdmsr(0x10);		/* TSC */
 	h_pc10_0 = acpi_s0_rdmsr(0x632);	/* PC10 residency */
 	h_s0r = acpi_slp_s0_read(&h_s0_0);	/* SLP_S0 residency */
@@ -3907,10 +3935,11 @@ resume_devices:
 		parent = device_parent(curdev);
 		if (parent != NULL && !device_is_active(parent))
 			continue;
-		if (pmf_device_resume(curdev, PMF_Q_NONE))
-			aprint_normal("s2idle: resume %s\n",
-			    device_xname(curdev));
-		else
+		if (pmf_device_resume(curdev, PMF_Q_NONE)) {
+			if (acpi_sleep_trace)
+				aprint_normal("s2idle: resume %s\n",
+				    device_xname(curdev));
+		} else
 			aprint_normal("s2idle: resume %s FAILED\n",
 			    device_xname(curdev));
 	}
