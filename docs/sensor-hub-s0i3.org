@@ -83,6 +83,7 @@ Holds with =s0ix-lpm.sh=, on battery, lid open, panel blanked:
 |    244 |  606 s | suspended |    0.950* |     0.155 |  455 s |      0 | cc7fe3ef 3d1ffaed    |
 |    244 | 1802 s | kept      |     0.958 |     0.196 | 1758 s |      0 | cc7fe3ef 3d1ffaed    |
 |    246 | 1802 s | kept      |     0.938 |     0.163 |  493 s | 1209 s | ec7fe3ef 3d1ffaed    |
+|    246 | 1803 s | suspended |     0.798 |     0.207 |    0 s | 1760 s | ec7fe3ef 3d1ffaed    |
 
 The battery values marked with * come from 10-minute holds.  The gauge
 reports steps of 0.01 Wh, so these values have an error of about 0.06 W.
@@ -101,6 +102,15 @@ dropped by 0.02 W at most, which is the resolution of the gauge.  So S0i3.0
 does not explain the 0.2 W step of early December
 ([[file:suspend-drain-2026-12-29.org][suspend drain notes]]).  Most of the
 suspend power is drawn outside the SoC.
+
+With Wi-Fi suspended, kernel 246 stayed in S0i3.0 for the whole hold and
+drew 0.798 W, which is 0.14 W less than with Wi-Fi kept.  On kernel 238 the
+difference was 0.06 W.  The associated Wi-Fi block now costs more, because
+it also keeps the PMC in S0i2.0 for a third of the hold.  Real lid suspends
+keep Wi-Fi (=hw.acpi.sleep.freeze_keep_net=1= in =/etc/sysctl.conf=), so
+that the network is up at once after the lid opens.  The 246 holds used the
+access point TP-Link_2701 (2.4 GHz, channel 8), and the December 29 holds
+used net6 (channel 104).
 
 * What blocked S0i3.0 on kernel 244
 The requirements of mode 3 that are not met in the latch of kernel 244:
