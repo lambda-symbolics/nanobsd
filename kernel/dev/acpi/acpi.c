@@ -275,6 +275,11 @@ static int		acpi_freeze_timeout = 120;
  */
 static int acpi_freeze_resumes;
 static int		acpi_freeze_ltr_ignore;
+/*
+ * hw.acpi.sleep.freeze_latch: 0 latches the PMC status words at the first
+ * C10 entry of the hold, N (1-8) at the first entry of low-power mode N - 1.
+ */
+static int		acpi_freeze_latch;
 static int		acpi_freeze_storage;
 static int		acpi_freeze_keep_net;
 /*
@@ -1871,6 +1876,11 @@ SYSCTL_SETUP(sysctl_acpi_setup, "sysctl hw.acpi subtree setup")
 
 	(void)sysctl_createv(NULL, 0, &snode, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "freeze_latch", SYSCTL_DESCR("PMC status latch of a hold: 0 at C10 entry, N at the entry of low-power mode N-1"),
+	    NULL, 0, &acpi_freeze_latch, 0, CTL_CREATE, CTL_EOL);
+
+	(void)sysctl_createv(NULL, 0, &snode, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT,
 	    "freeze_storage", SYSCTL_DESCR("Suspend NVMe and drain its disk queues during s2idle"),
 	    NULL, 0, &acpi_freeze_storage, 0, CTL_CREATE, CTL_EOL);
 
@@ -3255,6 +3265,7 @@ struct acpi_adr_pwr {
 #define ADRPWR_ABSENT		3		/* not in the namespace */
 #define ADRPWR_SKIPPED		4		/* driver active or device bound */
 #define ADRPWR_FAILED		5		/* power state not read or not set */
+#define ADRPWR_BOUND		6		/* left on for its driver (ADRPWR_UNBOUND) */
 	bool			ap_saved;	/* ap_conf holds the config space */
 	pci_chipset_tag_t	ap_pc;
 	pcitag_t		ap_tag;
@@ -3382,7 +3393,7 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 					    "%s: adr=0x%x has %s, skipped\n",
 					    what, ap->ap_adr,
 					    device_xname(gdv));
-					ap->ap_state = ADRPWR_SKIPPED;
+					ap->ap_state = ADRPWR_BOUND;
 					break;
 				}
 			}
@@ -3565,6 +3576,7 @@ acpi_adr_group_pending(const struct acpi_adr_group *ag)
 		case ADRPWR_APPLIED:
 		case ADRPWR_ALREADY:
 		case ADRPWR_ABSENT:
+		case ADRPWR_BOUND:
 			break;
 		default:
 			pending++;
@@ -3627,6 +3639,7 @@ acpi_enter_freeze(void)
 	bool suspend_failed = false;
 	const int fsbarrier_policy = acpi_freeze_fsbarrier;
 	const bool storage_requested = acpi_freeze_storage != 0;
+	const int latch_mode = acpi_freeze_latch;
 	bool fsbarrier_held = false;
 	bool suspend_storage;
 	extern int i915_lispbsd_s0idle;
@@ -3785,10 +3798,17 @@ acpi_enter_freeze(void)
 	h_pc6 = acpi_s0_rdmsr(0x3f9);
 	h_pc8 = acpi_s0_rdmsr(0x630);
 	h_smi = acpi_s0_rdmsr(0x34);
-	/* Arm the C10 PMC latch to capture PMC status at deepest entry. */
+	/*
+	 * Arm the PMC status latch (0x1c34): bit 31 clear latches at the
+	 * first C10 entry, bit 31 and the bit of a mode latch at the first
+	 * entry of that low-power mode.
+	 */
 	if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001c34, &h_latchsave, 32))) {
-		if (ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001c34,
-		    h_latchsave & ~(1U << 31), 32)))
+		UINT64 sel = h_latchsave & ~(1U << 31);
+
+		if (latch_mode >= 1 && latch_mode <= 8)
+			sel = (1U << 31) | (1U << (latch_mode - 1));
+		if (ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001c34, sel, 32)))
 			h_latch_armed = 1;
 		if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001048, &h_etr3, 32)) &&
 		    ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001048,
@@ -3853,10 +3873,12 @@ acpi_enter_freeze(void)
 		}
 		aprint_normal_dev(sc->sc_dev,
 		    "s2idle: PMClatch %08x %08x %08x %08x %08x %08x "
-		    "rapl_dE=%u esu=%u armed=%d cleared=%d valid=0x%x\n",
+		    "rapl_dE=%u esu=%u armed=%d cleared=%d valid=0x%x "
+		    "latch=%d\n",
 		    (uint32_t)w[0], (uint32_t)w[1], (uint32_t)w[2],
 		    (uint32_t)w[3], (uint32_t)w[4], (uint32_t)w[5],
-		    de, esu, h_latch_armed, h_latch_cleared, valid);
+		    de, esu, h_latch_armed, h_latch_cleared, valid,
+		    latch_mode >= 1 && latch_mode <= 8 ? latch_mode : 0);
 		if (h_latch_armed && ACPI_FAILURE(AcpiOsWriteMemory(0xfe001c34,
 		    h_latchsave, 32)))
 			aprint_error_dev(sc->sc_dev, "s2idle: latch restore failed\n");
