@@ -1,0 +1,16 @@
+$NetBSD$
+
+Record whether the precision scroll events of a device are finger
+scrolling.  See patch-zzz-src_wscons.c-finger-scroll.
+
+--- src/wscons.h.orig
++++ src/wscons.h
+@@ -30,6 +30,8 @@
+ 		struct libinput_device_config_accel config;
+ 		struct motion_filter *filter;
+ 	} pointer;
++	/* Nonzero if the precision scroll events are finger scrolling. */
++	int finger_scroll;
+ };
+ 
+ struct udev_input {
