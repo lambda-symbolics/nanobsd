@@ -826,6 +826,38 @@ hdaudio_reset(struct hdaudio_softc *sc)
 }
 
 /*
+ * LISPBSD: stop the command rings, wake events and interrupts, and put the
+ * link in reset (CRST clear).  The codecs are reset with the link.  Returns
+ * 0, or ETIME if CRST did not clear.
+ */
+int
+hdaudio_link_down(struct hdaudio_softc *sc)
+{
+	int retry = HDAUDIO_RESET_TIMEOUT;
+	uint32_t gctl;
+
+	(void)hdaudio_rirb_stop(sc);
+	(void)hdaudio_corb_stop(sc);
+	hda_write2(sc, HDAUDIO_MMIO_WAKEEN, 0);
+	hdaudio_intctl_update(sc, ~0U, 0);
+	hda_write2(sc, HDAUDIO_MMIO_STATESTS,
+	    hda_read2(sc, HDAUDIO_MMIO_STATESTS));
+
+	gctl = hda_read4(sc, HDAUDIO_MMIO_GCTL);
+	hda_write4(sc, HDAUDIO_MMIO_GCTL, gctl & ~HDAUDIO_GCTL_CRST);
+	do {
+		hda_delay(10);
+		gctl = hda_read4(sc, HDAUDIO_MMIO_GCTL);
+	} while (--retry > 0 && (gctl & HDAUDIO_GCTL_CRST) != 0);
+	if (retry == 0) {
+		hda_error(sc, "timeout entering reset state\n");
+		return ETIME;
+	}
+	sc->sc_link_down = true;
+	return 0;
+}
+
+/*
  * LISPBSD: INTCTL holds the global, controller and per-stream interrupt
  * enables, and more than one owner changes it (the audio streams here, the
  * DSP's host streams in sofdsp): every update is a read-modify-write under
@@ -1013,6 +1045,14 @@ hdaudio_stream_tag(struct hdaudio_stream *st)
  * idle controllers.
  */
 int hdaudio_power_save = 10;
+
+/*
+ * LISPBSD: hw.hdaudio.link_reset.  A controller in D3hot with the link out
+ * of reset keeps the HD Audio power domains of the PCH on (PPFEAR HDA_PGD0
+ * and HDA_PGD3).  With link_reset set, the bus driver clears CRST before
+ * D3 and the next resume resets the link and the codecs.
+ */
+int hdaudio_link_reset = 1;
 
 static kmutex_t hdaudio_rt_listlock;
 static SLIST_HEAD(, hdaudio_softc) hdaudio_rt_list =
@@ -1270,6 +1310,10 @@ SYSCTL_SETUP(sysctl_hw_hdaudio_setup, "hw.hdaudio")
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "power_save",
 	    SYSCTL_DESCR("Seconds without an open audio device before the codecs and controller power down (0: never, and wake now)"),
 	    hdaudio_sysctl_power_save, 0, NULL, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "link_reset",
+	    SYSCTL_DESCR("Put the link in reset before the controller enters D3, so that the PCH can power gate HD Audio"),
+	    NULL, 0, &hdaudio_link_reset, 0, CTL_CREATE, CTL_EOL);
 
 	/* LispBSD: hw.hdaudio.stats, command transport and stream accounting */
 	{
@@ -1470,11 +1514,16 @@ hdaudio_resume(struct hdaudio_softc *sc)
 		(void)hdaudio_rirb_stop(sc);
 		(void)hdaudio_corb_stop(sc);
 	} else {
-		aprint_normal_dev(sc->sc_dev,
-		    "resume: controller lost its state (GCTL=0x%x), resetting\n",
-		    gctl);
+		if (sc->sc_link_down)
+			aprint_debug_dev(sc->sc_dev,
+			    "resume: link was put in reset, resetting\n");
+		else
+			aprint_normal_dev(sc->sc_dev, "resume: controller "
+			    "lost its state (GCTL=0x%x), resetting\n", gctl);
+		sc->sc_link_down = false;
 		if (hdaudio_reset(sc) != 0)
 			return false;
+		sc->sc_link_resets++;
 	}
 
 	hda_delay(HDAUDIO_CODEC_DELAY);

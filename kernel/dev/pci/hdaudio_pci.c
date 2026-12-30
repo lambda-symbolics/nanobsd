@@ -351,6 +351,8 @@ hdaudio_pci_suspend(device_t self, const pmf_qual_t *qual)
 	if (sc->sc_hdaudio.sc_rt_suspended)
 		return true;
 	/* Children are quiescent; allow clock removal before PCI enters D3. */
+	if (hdaudio_link_reset)
+		(void)hdaudio_link_down(&sc->sc_hdaudio);
 	hdaudio_pci_enable_clock_gating(sc);
 	return true;
 }
@@ -407,6 +409,8 @@ hdaudio_pci_rt_suspend(struct hdaudio_softc *hsc)
 {
 	struct hdaudio_pci_softc *sc = (struct hdaudio_pci_softc *)hsc;
 
+	if (hdaudio_link_reset)
+		(void)hdaudio_link_down(hsc);
 	hdaudio_pci_enable_clock_gating(sc);
 	pci_conf_capture(sc->sc_pc, sc->sc_tag, &sc->sc_pciconf);
 	return pci_set_powerstate(sc->sc_pc, sc->sc_tag,

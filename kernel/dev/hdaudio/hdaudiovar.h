@@ -225,10 +225,14 @@ struct hdaudio_softc {
 	uint64_t		sc_rt_suspends, sc_rt_resumes, sc_rt_stale;
 	uint64_t		sc_rt_suspend_fails;	/* LISPBSD: all failures */
 	u_int			sc_rt_backoff;		/* failures in a row */
+	bool			sc_link_down;		/* CRST cleared on purpose */
+	u_int			sc_link_resets;		/* resumes that reset the link */
 	SLIST_ENTRY(hdaudio_softc) sc_rt_link;		/* all controllers, for the sysctl */
 };
 
 extern int hdaudio_power_save;
+extern int hdaudio_link_reset;
+int	hdaudio_link_down(struct hdaudio_softc *);
 int	hdaudio_rt_use(struct hdaudio_softc *);
 void	hdaudio_rt_release(struct hdaudio_softc *);
 void	hdaudio_rt_pmf_resumed(struct hdaudio_softc *);

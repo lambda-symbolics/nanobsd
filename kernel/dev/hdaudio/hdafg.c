@@ -302,6 +302,7 @@ struct hdafg_softc {
 	struct hdaudio_function_group	*sc_fg;
 	int				sc_nid;
 	uint16_t			sc_vendor, sc_product;
+	u_int				sc_link_seen;	/* host sc_link_resets at the last programming */
 
 	prop_array_t			sc_config;
 
@@ -4088,12 +4089,23 @@ hdafg_rt_resume(device_t self)
 		hdafg_resume_hw(sc);
 }
 
+/*
+ * LISPBSD: a link reset (hw.hdaudio.link_reset) also resets the Intel
+ * display codec, which the runtime path leaves alone.  Program it again at
+ * the next open.
+ */
 static int
 hdafg_open(void *opaque, int flags)
 {
 	struct hdaudio_audiodev *ad = opaque;
+	struct hdafg_softc *sc = ad->ad_sc;
+	int error;
 
-	return hdaudio_rt_use(ad->ad_sc->sc_host);
+	if ((error = hdaudio_rt_use(sc->sc_host)) != 0)
+		return error;
+	if (sc->sc_link_seen != sc->sc_host->sc_link_resets)
+		hdafg_resume_hw(sc);
+	return 0;
 }
 
 static void
@@ -4170,6 +4182,7 @@ hdafg_resume_hw(struct hdafg_softc *sc)
 	struct hdaudio_widget *w;
 	int nid;
 
+	sc->sc_link_seen = sc->sc_host->sc_link_resets;
 	hdaudio_command(sc->sc_codec, sc->sc_nid,
 	    CORB_SET_POWER_STATE, COP_POWER_STATE_D0);
 	hda_delay(100);
