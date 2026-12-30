@@ -4,6 +4,13 @@ were run from /var/tmp on the laptop.  The PMC registers are at 0xfe000000.
 memread.c    Print the 32-bit word at PHYS + OFFSET through /dev/mem:
              memread PHYS OFFSET.  OFFSET can be larger than a page.
              Build with cc -o memread memread.c.
+memwrite.c   Write a 32-bit word at PHYS + OFFSET through /dev/mem and
+             print the value read back: memwrite PHYS OFFSET VALUE.
+             Needs a securelevel of 0 or lower.
+hdalink.sh   Put the HD Audio link in reset (CRST clear) while hdaudio0
+             is suspended in D3.  This was the test that found the HD
+             Audio blocker of S0i3.0.  Kernel 246 does the same in the
+             driver, so the script is only needed on older kernels.
 pmclive.sh   Print the live low-power status words (0x1c5c-0x1c70), as the
              bits set in all samples and the bits set in any sample.
 ppfear.sh    Print the PCH IPs that are not power gated (PPFEAR, 0x1d90).
