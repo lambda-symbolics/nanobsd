@@ -1,4 +1,4 @@
-# 2026-10-13: cron is off (rc.conf cron=NO); kept for the record. pcsample still runs from the powerd acadapter/lid_switch hooks.
+# cron is off (rc.conf cron=NO).  This table is kept for the record.
 #
 SHELL=/bin/sh
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
@@ -17,6 +17,3 @@ CRON_WITHIN=7200
 30	5	*	*	6	/bin/sh /etc/weekly 2>&1 | tee /var/log/weekly.out | sendmail -t
 #30	5	1	*	*	/bin/sh /etc/monthly 2>&1 | tee /var/log/monthly.out | sendmail -t
 41	*	*	*	*	/usr/sbin/ntpdate -s -u pool.ntp.org
-#
-# package C-state baseline for /var/log/pcstate.log (userland/pcsample)
-*/15	*	*	*	*	/usr/local/sbin/pcsample cron
