@@ -159,5 +159,10 @@ the old level through acpivga.
 With the switch at 0, a level set through acpivga reached the panel through
 the mailbox, as before.  The brightness hotkey of the BIOS
 (=hw.acpi.thinkpad0.bios_brightness=) also uses =BRNS=.  On kernel 243 it
-has no effect, and the hotkeys work through powerd and acpivga.  A real
-charger change on kernel 243 is still to be checked with the recorder.
+has no effect, and the hotkeys work through powerd and acpivga.
+
+On December 30 the charger was connected and removed by hand three times on
+kernel 246.  In all three events, the first sample of the recorder showed the
+level before the change (11 % or 31 %), and the level of =brightness(1)=
+followed 0.22 s later.  No sample showed 100 %.  The flash was not seen
+either.  The recorder block was removed from =acadapter= after this test.
