@@ -203,6 +203,34 @@ forward, reload and execute a command. The option =show-buttons-p= of
 The URL field takes a third of the width. The option =url-width= of
 =status-buffer= sets that fraction.
 
+* Upstream releases
+
+The branch =gecko= is rebased on the releases of upstream Nyxt. On 2026-12-31,
+it was rebased from 5.3.3 to 5.4.0.
+
+- Upstream styles contain fixed font sizes and corner radii. The theme commit
+  is therefore redone on each release with =userland/nyxt/theme-convert.py=.
+  The script reports the places that need a change by hand. In 5.4.0, these
+  were the stylesheet functions =describe-value-css=, =describe-function-css=
+  and =notice-css=, which take the theme, and the corner radii of the panel
+  views.
+- The build does not download dependencies. A changed pin in =ocicl.csv= must
+  be copied into the =ocicl= directory of the tree by hand. 5.4.0 changed the
+  pin of cl-libghostty.
+- The tests in =userland/nyxt/test= load the tree named by =NYXT=. A new tree
+  is tested next to the installed one before it is installed.
+
+These features of 5.4.0 do not work on the Gecko renderer:
+
+- The pictures of pages in the buffer grid, in the buffer history and in the
+  minimap are empty, because the renderer does not capture pages. A capture
+  would cost a screenshot and a WebP encoding after each page load.
+- Panels, such as the Hotkeys panel and the Expedition panel, are not shown,
+  because the renderer does not implement =ffi-add-panel-buffer=. The pages of
+  the panels can be opened in normal buffers.
+- The terminal needs libghostty-vt, which is not built on LispBSD.
+- The recovery of crashed pages only exists in the CEF renderer.
+
 * Search
 
 Kagi is the default search engine. The fork adds the class
@@ -272,7 +300,8 @@ These Nyxt wakeups were removed:
 - The thread that waits for a prompt polled every 50 ms while a prompt was
   open. It now blocks until the prompt is destroyed.
 - The frame thread of the terminal mode woke every 50 ms while a terminal
-  buffer existed. It now waits for a frame request.
+  buffer existed. Since 5.4.0, upstream Nyxt waits for a frame request, and
+  our fix was dropped.
 
 * Build and install
 
@@ -338,3 +367,9 @@ dropdowns, tooltips and permission panels.
 them. =userland/nyxt/test/contrast-test.lisp= found no text or icon with a
 contrast below 3 in all Nyxt pages and in the status, message and prompt
 buffers, including the hover states. The power audit is in the section Power.
+
+2026-12-31: The branch =gecko= is rebased on Nyxt 5.4.0. The old branch is
+kept as the tag =gecko-5.3.3=. The contrast test found no low-contrast element
+in all Nyxt pages, in the buffer grid and in all panels. The prompt, switch and
+clipboard tests pass. Nyxt 5.4.0 is installed, and the 5.3.3 executable is kept
+as =/var/tmp/nyxt-5.3.3.bin= on the laptop.
