@@ -593,6 +593,9 @@ int busyprt = 0;	/* print out busy vnodes */
 struct ctldebug debug1 = { "busyprt", &busyprt };
 #endif
 
+/* LISPBSD: shutdown breadcrumbs, kern_reboot.c */
+void	lispbsd_shutdown_mark(const char *, const char *);
+
 static vnode_t *
 vflushnext(struct vnode_iterator *marker, int *when)
 {
@@ -675,9 +678,12 @@ vflush(struct mount *mp, vnode_t *skipvp, int flags)
 	vnode_t *vp;
 	struct vnode_iterator *marker;
 	int busy, error, when, retries = 2;
+	int flushed, pass = 0;
+	char what[96];
 
 	do {
-		busy = error = when = 0;
+		busy = error = when = flushed = 0;
+		pass++;
 
 		/*
 		 * First, flush out any vnode references from the
@@ -688,6 +694,14 @@ vflush(struct mount *mp, vnode_t *skipvp, int flags)
 		vfs_vnode_iterator_init(mp, &marker);
 
 		while ((vp = vflushnext(marker, &when)) != NULL) {
+			/*
+			 * LISPBSD: at shutdown, describe the first busy
+			 * vnodes of the last pass.  vflush_one() drops the
+			 * reference, so the vnode is printed before.
+			 */
+			if (shutting_down && retries == 0 && busy < 5 &&
+			    vrefcnt(vp) > 1)
+				vprint("vflush: busy vnode", vp);
 			error = vflush_one(vp, skipvp, flags);
 			if (error == EBUSY) {
 				error = 0;
@@ -698,10 +712,19 @@ vflush(struct mount *mp, vnode_t *skipvp, int flags)
 #endif
 			} else if (error != 0) {
 				break;
+			} else {
+				flushed++;
 			}
 		}
 
 		vfs_vnode_iterator_destroy(marker);
+		/* LISPBSD: at shutdown, name the result of every pass. */
+		if (shutting_down) {
+			snprintf(what, sizeof(what), "%s pass %d: %d flushed, "
+			    "%d busy", mp->mnt_stat.f_mntonname, pass,
+			    flushed, busy);
+			lispbsd_shutdown_mark("vflush", what);
+		}
 	} while (error == 0 && busy > 0 && retries-- > 0);
 
 	if (error)
@@ -967,6 +990,11 @@ dounmount_inner(struct mount *mp, int flags, struct lwp *l)
 		return (error);
 #endif /* NVERIEXEC > 0 */
 
+	/*
+	 * LISPBSD: at shutdown, name the suspension, the sync and the
+	 * unmount of the file system as separate steps.
+	 */
+	lispbsd_shutdown_mark("unmount-suspend", mp->mnt_stat.f_mntonname);
 	if (!was_suspended) {
 		error = vfs_suspend(mp, 0);
 		if (error) {
@@ -992,10 +1020,19 @@ dounmount_inner(struct mount *mp, int flags, struct lwp *l)
 		vfs_syncer_remove_from_worklist(mp);
 	error = 0;
 	if (((mp->mnt_flag & MNT_RDONLY) == 0) && ((flags & MNT_FORCE) == 0)) {
+		lispbsd_shutdown_mark("unmount-sync", mp->mnt_stat.f_mntonname);
 		error = VFS_SYNC(mp, MNT_WAIT, l->l_cred);
 	}
 	if (error == 0 || (flags & MNT_FORCE)) {
+		lispbsd_shutdown_mark("unmount-fs", mp->mnt_stat.f_mntonname);
 		error = VFS_UNMOUNT(mp, flags);
+	}
+	if (shutting_down && error != 0) {
+		char what[96];
+
+		snprintf(what, sizeof(what), "%s error %d",
+		    mp->mnt_stat.f_mntonname, error);
+		lispbsd_shutdown_mark("unmount-failed", what);
 	}
 	if (error) {
 		mp->mnt_iflag &= ~IMNT_UNMOUNT;
@@ -1104,9 +1141,6 @@ vfs_unmount_next(uint64_t gen)
 
 	return nmp;
 }
-
-/* LISPBSD: shutdown breadcrumbs, kern_reboot.c */
-void	lispbsd_shutdown_mark(const char *, const char *);
 
 bool
 vfs_unmount_forceone(struct lwp *l)
