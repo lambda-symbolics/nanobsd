@@ -39,3 +39,8 @@ on the laptop and run the scripts as root from there.
   one key at a time and checks that every key reaches the prompt while the
   prompt shows the other pages. It also checks the arrow keys, Return and
   Escape.
+- run-panel-test.sh starts Nyxt from the source with panel-test.lisp. The test
+  opens the buffer history panel and the Hotkeys panel. It checks the place
+  and the width of each panel, the title bar of Nyxt in the panel, widening,
+  a move to the other side of the page, a click into a panel and closing.
+  The move must keep the document of the panel.
