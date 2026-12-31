@@ -22,6 +22,10 @@ on the laptop and run the scripts as root from there.
   copies text from Nyxt and from wl-copy and checks that each side sees the
   copy of the other. It also checks that an image on the clipboard gives no
   text to Nyxt.
+- run-session-test.sh starts Nyxt from the source with session-test.lisp. The
+  test starts Nyxt three times with local pages. It checks the session file,
+  the rule for title changes, the restored buffers, which buffers load at
+  startup, and a start with a URL.
 - yt-dump.mjs and yt-filter-check.sh test the uBlock rules for YouTube Shorts
   and Playables on a workstation with Chromium and node. yt-dump.mjs renders
   a YouTube page and writes the DOM to a file. yt-filter-check.sh counts the

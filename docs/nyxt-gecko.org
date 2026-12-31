@@ -246,6 +246,43 @@ separates each panel from the page.
 =userland/nyxt/test/panel-test.lisp= opens two panels, resizes one, moves one
 to the other side of the page, clicks into a panel and closes both.
 
+* Session
+
+Nyxt opens the buffers of the last session at startup. Nyxt 5.4 has no such
+feature, so the fork adds it in =source/session.lisp=. The browser slot
+=restore-session-p= turns it off.
+
+The session file is =~/.local/share/nyxt/session/default.lisp=. It contains
+the URL and the title of each open buffer and marks the buffer that was shown.
+Buffers that leave no browsing record are left out. The file is written when a
+buffer is made or deleted, when a buffer gets a new URL or finishes a load, and
+when a window shows another buffer. It is written in the background and only
+if the content differs. Therefore a crash or a shutdown loses no buffers.
+
+The first new title after each new URL is also written. Later title changes are
+not written, because some pages change their titles all the time and each
+write costs power. The file is written once more before Nyxt quits, with the
+latest titles.
+
+At startup, only the buffer that is shown loads its page. The other buffers
+have no Firefox tab and stay unloaded until they are shown for the first time,
+as in Firefox. Their titles come from the session file. If Nyxt is started
+with a URL, that URL is shown and all the restored buffers wait.
+
+=userland/nyxt/test/session-test.lisp= starts Nyxt three times and checks the
+file, the title rule, the restored buffers and the start with a URL.
+
+* Default browser
+
+Links from other programs open in Nyxt. =xdg-open= finds the browser in
+=~/.config/mimeapps.list= (=dotfiles/mimeapps.list=), which names
+=nyxt.desktop= for web links and HTML files. The desktop file is in
+=~/.local/share/applications=, because the =xdg-open= of pkgsrc does not search
+=/usr/local/share=. Emacs 30 and GTK programs also use =mimeapps.list=.
+
+If Nyxt runs, =nyxt URL= sends the URL to it through the Nyxt socket and exits.
+Otherwise it starts Nyxt, which opens the URL after the restored buffers.
+
 * Search
 
 Kagi is the default search engine. The fork adds the class
