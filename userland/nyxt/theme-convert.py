@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Route the font sizes and corner radii of Nyxt styles through the theme.
+"""A script that routes the font sizes and the corner radii of Nyxt styles
+through the theme.
 
-A tool used to reapply the LispBSD theme slots after an upstream merge.  It
-rewrites the lass properties inside theme:themed-css and theme:with-theme
-forms of the given Lisp files:
+The script rewrites the lass properties inside the theme:themed-css and
+theme:with-theme forms of the given Lisp files:
 
     :font-size "11px"  ->  :font-size ,theme:small-font-size
     :font-size "12px"  ->  :font-size ,theme:ui-font-size
@@ -13,11 +13,11 @@ forms of the given Lisp files:
     :font-size "37px"  ->  :font-size ,theme:title-font-size
     :border-radius "7px" -> :border-radius ,(theme:corner-radius theme:theme "7px")
 
-The :nstyle tag of Nyxt counts as a themed form.  The corner properties such as :border-top-left-radius are handled like
-:border-radius.  A radius of "0" is left alone.  The quote of the enclosing
-lass rule becomes a backquote.  Properties outside of a themed form, and rules
-inside an outer quoted form, are reported and left alone, because they need a
-change by hand.
+The :nstyle tag of Nyxt counts as a themed form.  The corner properties, such
+as :border-top-left-radius, are handled like :border-radius.  A radius of "0"
+is left alone.  The quote of the enclosing lass rule becomes a backquote.
+Properties outside of a themed form and rules inside an outer quoted form are
+reported and left alone, because they need a change by hand.
 
 Usage: theme-convert.py [-n] FILE...   (-n reports without writing)
 """
@@ -92,7 +92,9 @@ def scan(text):
 
 
 def convert(text, path, report):
-    """Return TEXT with the targets converted.  Problems go to REPORT."""
+    """Return TEXT with the font sizes and the radii converted, and the count.
+
+    The places that need a change by hand are appended to REPORT."""
     stacks = scan(text)
     edits = []          # (start, end, replacement)
     backquotes = set()  # positions of quotes that become backquotes
