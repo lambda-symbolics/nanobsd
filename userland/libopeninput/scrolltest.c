@@ -3,8 +3,8 @@
  * and check the scroll events that come out.  The touchpad of imt(4)
  * reports WSMOUSE_TYPE_TPANEL, and its events must become finger
  * scrolling with both axes of a movement in one event.  The TrackPoint of
- * pms(4) reports WSMOUSE_TYPE_PS2, and its events must stay wheel
- * scrolling.
+ * pms(4) reports WSMOUSE_TYPE_PS2, and its events must become continuous
+ * scrolling of one unit per count, also with both axes in one event.
  *
  * Build and run against a library in DIR:
  *	cc -o scrolltest scrolltest.c -I/usr/pkg/include -LDIR -linput
@@ -22,8 +22,11 @@
 #include <unistd.h>
 #include <libinput.h>
 
-/* One libinput scroll unit in WSCONS_EVENT_[HV]SCROLL values. */
+/* One libinput scroll unit in WSCONS_EVENT_[HV]SCROLL values of imt(4). */
 #define UNIT	(10.0 * 4096.0 / 12.0)
+
+/* One libinput scroll unit in WSCONS_EVENT_[HV]SCROLL values of pms(4). */
+#define COUNT	(4096.0 / 12.0)
 
 static int pipefd[2];
 static u_int mouse_type;
@@ -121,13 +124,14 @@ drain(struct libinput *li, struct result *r, int max)
 	while ((ev = libinput_get_event(li)) != NULL) {
 		type = libinput_event_get_type(ev);
 		if ((type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER ||
+		    type == LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS ||
 		    type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL) && n < max) {
 			p = libinput_event_get_pointer_event(ev);
 			r[n].type = type;
 			r[n].has_h = libinput_event_pointer_has_axis(p, h);
 			r[n].has_v = libinput_event_pointer_has_axis(p, v);
 			r[n].h = r[n].v = 0;
-			if (type == LIBINPUT_EVENT_POINTER_SCROLL_FINGER) {
+			if (type != LIBINPUT_EVENT_POINTER_SCROLL_WHEEL) {
 				if (r[n].has_h)
 					r[n].h = libinput_event_pointer_get_scroll_value(p, h);
 				if (r[n].has_v)
@@ -223,7 +227,7 @@ static void
 test_trackpoint(void)
 {
 	const u_int hv[2] = { WSCONS_EVENT_HSCROLL, WSCONS_EVENT_VSCROLL };
-	const int same[2] = { 0, 0 }, move[2] = { 682, 1364 };
+	const int same[2] = { 0, 0 }, move[2] = { 682, -1365 };
 	struct libinput *li;
 	struct result r[8];
 	int n;
@@ -237,12 +241,18 @@ test_trackpoint(void)
 
 	put(2, hv, move, same);
 	n = drain(li, r, 8);
-	check(n == 2 &&
-	    r[0].type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL &&
-	    r[0].has_h && near(r[0].h, 682 / 16) &&
-	    r[1].type == LIBINPUT_EVENT_POINTER_SCROLL_WHEEL &&
-	    r[1].has_v && near(r[1].v, 1364 / 16),
-	    "TrackPoint scroll events are wheel events of value / 16 in v120");
+	check(n == 1 &&
+	    r[0].type == LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS &&
+	    r[0].has_h && r[0].has_v &&
+	    near(r[0].h, 682 / COUNT) && near(r[0].v, -1365 / COUNT),
+	    "a TrackPoint movement on both axes is one continuous event");
+
+	put(1, &hv[1], &move[1], same);
+	n = drain(li, r, 8);
+	check(n == 1 &&
+	    r[0].type == LIBINPUT_EVENT_POINTER_SCROLL_CONTINUOUS &&
+	    !r[0].has_h && r[0].has_v && near(r[0].v, -1365 / COUNT),
+	    "a vertical TrackPoint movement is a vertical continuous event");
 
 	teardown(li);
 }

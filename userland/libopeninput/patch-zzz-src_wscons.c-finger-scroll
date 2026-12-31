@@ -1,12 +1,13 @@
 $NetBSD$
 
-Pass the precision scroll events of imt(4) on as finger scrolling.  imt(4)
-sends these events for two-finger scrolling and reports the touchpad as
-WSMOUSE_TYPE_TPANEL.  The horizontal and the vertical event of one movement
-become one libinput event.  A value of zero marks the end of the scroll.  It
-becomes wl_pointer.axis_stop for kinetic scrolling.  The precision scroll
-events of other devices, such as the TrackPoint scrolling of pms(4), stay
-wheel scrolling.
+Pass the precision scroll events of wsmouse(4) on as pixel scrolling, not
+as wheel clicks.  The events of imt(4), which reports the touchpad as
+WSMOUSE_TYPE_TPANEL, become finger scrolling.  The events of other devices,
+such as the TrackPoint scrolling of pms(4), become continuous scrolling, as
+in libinput.  One TrackPoint count is one unit at the default scroll
+distance.  The horizontal and the vertical event of one movement become one
+libinput event.  A value of zero marks the end of the scroll.  It becomes
+wl_pointer.axis_stop for kinetic scrolling.
 
 --- src/wscons.c.orig
 +++ src/wscons.c
@@ -19,21 +20,30 @@ wheel scrolling.
  #include <assert.h>
  #include <fcntl.h>
  #include <stdarg.h>
-@@ -35,6 +37,13 @@
+@@ -35,6 +37,22 @@
  #include "libinput-util.h"
  #include "libinput-private.h"
  
 +/*
-+ * The size of one libinput scroll unit in WSCONS_EVENT_[HV]SCROLL values.
-+ * imt(4) passes tenths of a unit to wsmouse_precision_scroll().  That
-+ * function multiplies the value by 4096 / 12 (WSMOUSE_DEFAULT_SCROLL_DIST).
++ * The size of one libinput scroll unit in WSCONS_EVENT_[HV]SCROLL values of
++ * a touchpad.  imt(4) passes tenths of a unit to wsmouse_precision_scroll().
++ * That function multiplies the value by 4096 / 12 (the default scroll
++ * distance of wsmouse(4)).
 + */
 +#define WSCONS_FINGER_SCROLL_UNIT	(10.0 * 4096.0 / 12.0)
++
++/*
++ * The size of one libinput scroll unit in WSCONS_EVENT_[HV]SCROLL values of
++ * other devices.  pms(4) passes TrackPoint counts to
++ * wsmouse_precision_scroll().  At the default scroll distance of 12, one
++ * count is one unit.  A larger scroll distance gives smaller units.
++ */
++#define WSCONS_CONTINUOUS_SCROLL_UNIT	(4096.0 / 12.0)
 +
  static const char default_seat[] = "seat0";
  static const char default_seat_name[] = "default";
  
-@@ -380,13 +389,73 @@
+@@ -380,13 +398,81 @@
  	}
  }
  
@@ -63,44 +73,52 @@ wheel scrolling.
 +}
 +
 +/*
-+ * Post the N precision scroll events at EV as one finger scroll event.
-+ * Clients then see both axes of a movement in one wl_pointer frame.  A
-+ * value of zero ends the scroll on that axis.  wlroots turns a zero value
-+ * into wl_pointer.axis_stop, and clients start kinetic scrolling at that
-+ * event.
++ * Post the N precision scroll events at EV as one scroll event.  Clients
++ * then see both axes of a movement in one wl_pointer frame.  The events of
++ * a touchpad become finger scrolling.  The events of other devices, such as
++ * the TrackPoint scrolling of pms(4), become continuous scrolling.  Clients
++ * scroll by pixels for both sources, not by wheel clicks.  A value of zero
++ * ends the scroll on that axis.  wlroots turns a zero value into
++ * wl_pointer.axis_stop, and clients start kinetic scrolling at that event.
 + */
 +static void
-+wscons_finger_scroll(struct libinput_device *device,
++wscons_precision_scroll(struct libinput_device *device,
 +    const struct wscons_event *ev, int n)
 +{
++	struct wscons_device *dev = wscons_device(device);
 +	struct normalized_coords delta = { 0.0, 0.0 };
++	double unit;
 +	uint32_t axes = 0;
 +	uint64_t time;
 +	int i;
 +
++	unit = dev->finger_scroll ? WSCONS_FINGER_SCROLL_UNIT :
++	    WSCONS_CONTINUOUS_SCROLL_UNIT;
 +	time = s2us(ev[0].time.tv_sec) + ns2us(ev[0].time.tv_nsec);
 +	for (i = 0; i < n; i++) {
 +		if (ev[i].type == WSCONS_EVENT_HSCROLL) {
-+			delta.x = ev[i].value / WSCONS_FINGER_SCROLL_UNIT;
++			delta.x = ev[i].value / unit;
 +			axes |= bit(LIBINPUT_POINTER_AXIS_SCROLL_HORIZONTAL);
 +		} else {
-+			delta.y = ev[i].value / WSCONS_FINGER_SCROLL_UNIT;
++			delta.y = ev[i].value / unit;
 +			axes |= bit(LIBINPUT_POINTER_AXIS_SCROLL_VERTICAL);
 +		}
 +	}
-+	pointer_notify_axis_finger(device, time, axes, &delta);
++	if (dev->finger_scroll)
++		pointer_notify_axis_finger(device, time, axes, &delta);
++	else
++		pointer_notify_axis_continuous(device, time, axes, &delta);
 +}
 +
 +/*
 + * Read the queued events of DATA and process them.  The precision scroll
-+ * events of a touchpad become finger scrolling.  The precision scroll
-+ * events of other devices stay wheel scrolling in wscons_process().
++ * events go to wscons_precision_scroll(), and all other events go to
++ * wscons_process().
 + */
  static void
  wscons_device_dispatch(void *data)
  {
  	struct libinput_device *device = data;
-+	struct wscons_device *dev = wscons_device(device);
  	struct wscons_event wsevents[32];
  	ssize_t len;
 -	int count, i;
@@ -108,22 +126,21 @@ wheel scrolling.
  
  	len = read(device->fd, wsevents, sizeof(wsevents));
  	if (len <= 0 || (len % sizeof(struct wscons_event)) != 0)
-@@ -394,6 +463,14 @@
+@@ -394,6 +480,13 @@
  
  	count = len / sizeof(struct wscons_event);
  	for (i = 0; i < count; i++) {
-+		if (dev->finger_scroll &&
-+		    wscons_is_precision_scroll(&wsevents[i])) {
++		if (wscons_is_precision_scroll(&wsevents[i])) {
 +			n = wscons_precision_scroll_count(&wsevents[i],
 +			    count - i);
-+			wscons_finger_scroll(device, &wsevents[i], n);
++			wscons_precision_scroll(device, &wsevents[i], n);
 +			i += n - 1;
 +			continue;
 +		}
  		wscons_process(device, &wsevents[i]);
  	}
  }
-@@ -682,8 +759,20 @@
+@@ -682,8 +775,20 @@
  	memset(wscons_device->keys_down, 0, sizeof(wscons_device->keys_down));
  
  	if (strncmp(device->devname, "/dev/wsmouse", 12) == 0) {
@@ -135,7 +152,7 @@ wheel scrolling.
 +		 * imt(4) reports the touchpad as WSMOUSE_TYPE_TPANEL.  The
 +		 * precision scroll events of imt(4) come from two-finger
 +		 * scrolling.  The precision scroll events of other devices,
-+		 * such as the TrackPoint scrolling of pms(4), are wheel
++		 * such as the TrackPoint scrolling of pms(4), are continuous
 +		 * scrolling.
 +		 */
 +		if (ioctl(device->fd, WSMOUSEIO_GTYPE, &type) == 0 &&

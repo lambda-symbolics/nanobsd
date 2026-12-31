@@ -427,6 +427,29 @@ events of other devices stay wheel scrolling with the old conversion.
 library and checks the result.  The library of 2026-12-29 fails three of its
 five checks.
 
+** The TrackPoint scroll jumped by pages
+
+With the wheel conversion, one TrackPoint count became 42 wheel degrees
+(=value / 8=) at the default scroll distance.  GTK divides a Wayland scroll
+value by 10, and Firefox scrolls 3 lines per unit of GTK.  One count
+therefore scrolled about 13 lines in Firefox, and every report of the
+TrackPoint jumped by a large part of the page.  A larger scroll distance in
+=wsconsctl= only makes the jumps smaller.
+
+libinput sends the button scrolling of a TrackPoint as continuous scrolling.
+libopeninput now does the same for the precision scroll events of all
+devices that are not touchpads.  One TrackPoint count is one libinput unit
+at the default scroll distance of 12.  In Firefox, that is about 0.3 lines
+per count.  The clients scroll by pixels, not by wheel clicks.  The speed
+is set with the scroll distance of =wsmouse0=:
+
+: wsconsctl -m -f /dev/wsmouse0 -w scroll.distance.x=18 scroll.distance.y=18
+
+A larger distance gives a slower scroll.  =/etc/wscons.conf= sets the
+distance at boot.  =userland/libopeninput/scrolltest.c= checks the
+continuous events of the TrackPoint.  The library of 2026-12-30 fails two
+of its six checks.
+
 ** Slow finger movement was lost
 
 The pointer motion of =imt(4)= is divided by =motion_div= (3).  The division
