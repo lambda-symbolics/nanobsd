@@ -62,3 +62,10 @@ The kernel load sizes are not printed, because the boot entries pass -z to the l
    If the new loader fails, the next power-on uses the old loader.
 3. After a working boot, the new loader becomes \EFI\BOOT\BOOTX64.EFI.
    The old loader is kept on the EFI partition.
+
+* Status
+- 2026-12-31: The loader was tested once through BootNext and then installed as \EFI\BOOT\BOOTX64.EFI.
+  The old gefs loader is kept as \EFI\BOOT\bootx64-old.efi.
+- The tool /sbin/efi asks "are you sure?" before it writes a variable.
+  The line printed before the question is only a preview.
+  Answer the question with "yes | efi ..." and check the result with "efi --brief".
