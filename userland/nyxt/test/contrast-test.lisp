@@ -4,13 +4,15 @@
 (require "asdf")
 (load "/root/.local/share/ocicl/ocicl-runtime.lisp")
 (setf (symbol-value (find-symbol "*DOWNLOAD*" "OCICL-RUNTIME")) nil)
+(defvar cl-user::*nyxt-tree*
+  (uiop:ensure-directory-pathname (or (uiop:getenv "NYXT") "/root/common-lisp/nyxt")))
 (push (lambda (name)
         (let ((name (asdf:coerce-name name)))
           (when (or (string= name "nyxt") (uiop:string-prefix-p "nyxt/" name))
-            (pathname "/root/common-lisp/nyxt/nyxt.asd"))))
+            (merge-pathnames "nyxt.asd" cl-user::*nyxt-tree*))))
       asdf:*system-definition-search-functions*)
-(asdf:load-asd "/root/common-lisp/nyxt/libraries/nasdf/nasdf.asd")
-(asdf:load-asd "/root/common-lisp/nyxt/nyxt.asd")
+(asdf:load-asd (merge-pathnames "libraries/nasdf/nasdf.asd" cl-user::*nyxt-tree*))
+(asdf:load-asd (merge-pathnames "nyxt.asd" cl-user::*nyxt-tree*))
 (asdf:load-system :nyxt/gecko)
 
 (in-package :nyxt-user)
@@ -119,7 +121,28 @@
          (nyxt-url 'describe-variable :variable 'nyxt:*browser*)
          (nyxt-url 'describe-class :class 'nyxt:buffer)
          (nyxt-url 'describe-package :package :theme)
-         (nyxt-url 'describe-slot :class 'nyxt:buffer :name 'nyxt:url))))
+         (nyxt-url 'describe-slot :class 'nyxt:buffer :name 'nyxt:url))
+   (let ((page (find-symbol "LIST-BUFFERS" :nyxt/mode/buffer-listing)))
+     (when (and page (find-symbol "LIST-BUFFERS-GRID" :nyxt/mode/buffer-listing))
+       (list (nyxt-url page :view "grid"))))))
+
+(defun check-panels ()
+  "Open each panel of `nyxt::*panels*', check the contrast and close it."
+  (dolist (entry (and (boundp 'nyxt::*panels*) (symbol-value 'nyxt::*panels*)))
+    (destructuring-bind (class title command) entry
+      (declare (ignore class))
+      (let ((panel (handler-case (funcall command (current-window) t)
+                     (error (condition)
+                       (report "panel ~a: error ~a" title condition)
+                       nil))))
+        (when panel
+          (sleep 3)
+          (contrast (format nil "panel ~a" title) panel (theme-background))
+          (shot (format nil "panel-~a" (str:replace-all " " "-" (string-downcase title))))
+          (handler-case (funcall command (current-window) nil)
+            (error (condition)
+              (report "panel ~a: close error ~a" title condition)))
+          (sleep 1))))))
 
 (defun run-contrast-tests ()
   (report "loaded example.com: ~a" (wait-for 30 (lambda () (search "example.com" (page-url)))))
@@ -157,6 +180,12 @@
     (contrast (render-url url) (page-buffer) "Canvas"))
   (load-page (render-url (nyxt-url 'common-settings)))
   (shot "contrast3")
+  ;; Some pages open a prompt, such as the prompt of show-annotation.
+  (loop repeat 5
+        while (nyxt::active-prompt-buffers (current-window))
+        do (mhcu "key" "Escape")
+           (sleep 1))
+  (check-panels)
   (report "low-contrast elements in all: ~a" *failures*))
 
 (handler-bind ((error (lambda (condition)

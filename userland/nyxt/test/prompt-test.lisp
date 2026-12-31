@@ -4,13 +4,15 @@
 (require "asdf")
 (load "/root/.local/share/ocicl/ocicl-runtime.lisp")
 (setf (symbol-value (find-symbol "*DOWNLOAD*" "OCICL-RUNTIME")) nil)
+(defvar cl-user::*nyxt-tree*
+  (uiop:ensure-directory-pathname (or (uiop:getenv "NYXT") "/root/common-lisp/nyxt")))
 (push (lambda (name)
         (let ((name (asdf:coerce-name name)))
           (when (or (string= name "nyxt") (uiop:string-prefix-p "nyxt/" name))
-            (pathname "/root/common-lisp/nyxt/nyxt.asd"))))
+            (merge-pathnames "nyxt.asd" cl-user::*nyxt-tree*))))
       asdf:*system-definition-search-functions*)
-(asdf:load-asd "/root/common-lisp/nyxt/libraries/nasdf/nasdf.asd")
-(asdf:load-asd "/root/common-lisp/nyxt/nyxt.asd")
+(asdf:load-asd (merge-pathnames "libraries/nasdf/nasdf.asd" cl-user::*nyxt-tree*))
+(asdf:load-asd (merge-pathnames "nyxt.asd" cl-user::*nyxt-tree*))
 (asdf:load-system :nyxt/gecko)
 
 (in-package :nyxt-user)

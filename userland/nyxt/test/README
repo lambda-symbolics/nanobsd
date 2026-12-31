@@ -6,9 +6,12 @@ on the laptop and run the scripts as root from there.
   thread of Nyxt or of plain Firefox while a page is idle. Run it as
   "idle-probe.sh nyxt" or as "idle-probe.sh firefox". Set WAIT to 240 to skip
   the first download of Remote Settings data into a new profile.
+- The run-*.sh scripts load Nyxt from the source tree named by NYXT. The
+  default tree is /root/common-lisp/nyxt.
 - run-contrast-test.sh starts Nyxt from the source with contrast-test.lisp.
-  The test checks the contrast of the text and the icons in all Nyxt pages and
-  in the status, message and prompt buffers, with contrast.js. It also
+  The test checks the contrast of the text and the icons in all Nyxt pages, in
+  all panels and in the status, message and prompt buffers, with contrast.js.
+  It also
   measures the time that Nyxt takes for each key. input.html is the page used
   to type. The test reads the configuration from /var/tmp/nyxt-config.lisp.
 - run-prompt-test.sh starts Nyxt from the source with prompt-test.lisp. The

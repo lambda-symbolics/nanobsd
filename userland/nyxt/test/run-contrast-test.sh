@@ -6,7 +6,9 @@ export XDG_RUNTIME_DIR=$R/run XDG_CONFIG_HOME=$R/cfg HOME=$R/home
 export MAHOGANY_SOCKET=$R/run/mahogany.sock WAYLAND_DISPLAY=wayland-0
 export NASDF_USE_LOGICAL_PATHS=true
 export XDG_SESSION_TYPE=wayland
-export NYXT_GECKO_BRIDGE=/root/common-lisp/nyxt/source/renderer/gecko/bridge
+# NYXT is the Nyxt tree under test.
+export NYXT=${NYXT:-/root/common-lisp/nyxt}
+export NYXT_GECKO_BRIDGE=$NYXT/source/renderer/gecko/bridge
 export LD_LIBRARY_PATH=/usr/pkg/lib:/usr/local/lib
 export CL_SOURCE_REGISTRY="(:source-registry :ignore-inherited-configuration)"
 export XDG_CACHE_HOME=/root/.cache
@@ -21,7 +23,7 @@ mkdir -p $XDG_CONFIG_HOME/nyxt; cp /var/tmp/nyxt-config.lisp $XDG_CONFIG_HOME/ny
 P=$!
 i=0; while [ ! -S $MAHOGANY_SOCKET ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 sleep 1
-cd /root/common-lisp/nyxt
+cd $NYXT
 timeout 400 /usr/local/bin/sbcl --dynamic-space-size 4096 --no-userinit --non-interactive \
   --load $R/contrast-test.lisp > $R/contrast-test.log 2>&1
 echo "test rc=$?"

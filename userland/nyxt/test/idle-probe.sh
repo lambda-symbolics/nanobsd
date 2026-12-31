@@ -3,6 +3,7 @@
 # under a headless Mahogany. Run as root on the laptop.
 # Usage: idle-probe.sh nyxt|firefox [URL] [SECONDS]
 # WAIT is the time between the start and the trace, 45 seconds by default.
+# NYXT_LAUNCHER is the program that starts Nyxt, /usr/local/bin/nyxt by default.
 # If MOZ_LOG is set, it is passed to Firefox and the log goes to $P/moz.log.
 export PATH=/usr/local/bin:/usr/pkg/bin:/usr/bin:/bin:/usr/sbin:/sbin
 MODE=${1:-nyxt} URL=${2:-https://example.com/} SECONDS_=${3:-20}
@@ -30,7 +31,7 @@ M=$!
 i=0; while [ ! -S $MAHOGANY_SOCKET ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 sleep 1
 if [ $MODE = nyxt ]; then
-  /usr/local/bin/nyxt "$URL" > $P/browser.log 2>&1 &
+  ${NYXT_LAUNCHER:-/usr/local/bin/nyxt} "$URL" > $P/browser.log 2>&1 &
 else
   LD_LIBRARY_PATH=/usr/local/lib/nyxt-gecko /usr/local/lib/nyxt-gecko/firefox \
     --profile $HOME/ffprof --no-remote "$URL" > $P/browser.log 2>&1 &

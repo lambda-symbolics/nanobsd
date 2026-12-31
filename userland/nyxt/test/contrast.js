@@ -82,20 +82,21 @@
     return c;
   }
 
-  function opacity(el) {
+  // OPACITIES maps elements to the opacity of a hover rule.
+  function opacity(el, opacities = new Map()) {
     let value = 1;
     for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
-      value *= parseFloat(getComputedStyle(e).opacity);
+      value *= opacities.has(e) ? opacities.get(e) : parseFloat(getComputedStyle(e).opacity);
     }
     return value;
   }
 
-  function visible(el) {
+  function visible(el, opacities = new Map()) {
     if (!el.getClientRects().length) {
       return false;
     }
     const style = getComputedStyle(el);
-    return style.visibility === "visible" && opacity(el) > 0.3;
+    return style.visibility === "visible" && opacity(el, opacities) > 0.3;
   }
 
   function hasText(el) {
@@ -138,13 +139,13 @@
   const results = [];
   const seen = new Set();
 
-  function check(el, state, color, overrides) {
+  function check(el, state, color, overrides, opacities = new Map()) {
     const fg = foreground(el, color);
     if (!fg || fg[3] === 0) {
       return;
     }
     const bg = background(el, overrides);
-    const alpha = fg[3] * opacity(el);
+    const alpha = fg[3] * opacity(el, opacities);
     const shown = over([fg[0], fg[1], fg[2], alpha], bg);
     const value = ratio(shown, bg);
     if (value >= limit) {
@@ -185,6 +186,26 @@
     return out;
   }
 
+  // Return the selectors of the list TEXT. Commas inside parentheses, as in
+  // :not(a, b), do not separate selectors.
+  function selectors(text) {
+    const parts = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === "(") {
+        depth++;
+      } else if (text[i] === ")") {
+        depth--;
+      } else if (text[i] === "," && depth === 0) {
+        parts.push(text.slice(start, i));
+        start = i + 1;
+      }
+    }
+    parts.push(text.slice(start));
+    return parts;
+  }
+
   const hoverRules = [];
   for (const sheet of document.styleSheets) {
     try {
@@ -199,14 +220,20 @@
           || rule.style.getPropertyValue("background");
     const fg = color ? resolve(color) : null;
     const bg = fill ? resolve(fill) : null;
-    for (const part of rule.selectorText.split(",")) {
+    // A hover rule can show an element, such as a button that appears with
+    // the hover of its row.
+    const shownOpacity = rule.style.getPropertyValue("opacity");
+    for (const part of selectors(rule.selectorText)) {
       if (!part.includes(":hover")) {
         continue;
       }
       const selector = part.replace(/:hover/g, "").trim() || "*";
       let matches = [];
       try {
-        matches = [...document.querySelectorAll(selector)].filter(visible).slice(0, 20);
+        matches = [...document.querySelectorAll(selector)]
+          .filter(el => visible(el, shownOpacity === "" ? new Map()
+                                : new Map([[el, parseFloat(shownOpacity)]])))
+          .slice(0, 20);
       } catch (e) {
         continue;
       }
@@ -215,14 +242,19 @@
         if (bg) {
           overrides.set(el, bg);
         }
+        const opacities = new Map();
+        if (shownOpacity !== "") {
+          opacities.set(el, parseFloat(shownOpacity));
+        }
         const inherited = getComputedStyle(el).color;
         const targets = [el, ...el.querySelectorAll("*")].filter(
-          t => t instanceof SVGSVGElement || (!(t instanceof SVGElement) && hasText(t)));
+          t => visible(t, opacities)
+            && (t instanceof SVGSVGElement || (!(t instanceof SVGElement) && hasText(t))));
         for (const target of targets) {
           // A descendant uses the hover color only if it inherits the color.
           const own = getComputedStyle(target).color;
           const targetColor = fg && (target === el || own === inherited) ? fg : null;
-          check(target, "hover " + part.trim(), targetColor, overrides);
+          check(target, "hover " + part.trim(), targetColor, overrides, opacities);
         }
       }
     }
