@@ -75,6 +75,13 @@ void efi_cons_show(void);
 void command_text(char *);
 void command_gop(char *);
 
+#ifdef LISPBSD_MENU
+/* lispbsd_menu.c */
+void lispbsd_bootmenu(void);
+int lispbsd_capture(int);
+void lispbsd_uncapture(void);
+#endif
+
 /* efidev.c */
 int efi_device_path_depth(EFI_DEVICE_PATH *dp, int);
 int efi_device_path_ncmp(EFI_DEVICE_PATH *, EFI_DEVICE_PATH *, int);

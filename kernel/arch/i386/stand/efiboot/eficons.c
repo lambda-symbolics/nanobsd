@@ -323,6 +323,10 @@ void
 putchar(int c)
 {
 
+#ifdef LISPBSD_MENU
+	if (lispbsd_capture(c))
+		return;
+#endif
 	if (c == '\n')
 		internal_putchar('\r');
 	internal_putchar(c);
@@ -461,12 +465,15 @@ bi_framebuffer(void)
 			bestmode = FALLBACK_GOP_MODE;
 	}
 
-	status = uefi_call_wrapper(efi_gop->SetMode, 2, efi_gop,
-	    bestmode);
-	if (EFI_ERROR(status) || efi_gop->Mode->Mode != bestmode) {
-		printf("GOP setmode failed: %" PRIxMAX "\n",
-		    (uintmax_t)status);
-		goto nofb;
+	/* Setting the current mode again would clear the screen. */
+	if (efi_gop->Mode->Mode != bestmode) {
+		status = uefi_call_wrapper(efi_gop->SetMode, 2, efi_gop,
+		    bestmode);
+		if (EFI_ERROR(status) || efi_gop->Mode->Mode != bestmode) {
+			printf("GOP setmode failed: %" PRIxMAX "\n",
+			    (uintmax_t)status);
+			goto nofb;
+		}
 	}
 
 	status = uefi_call_wrapper(efi_gop->QueryMode, 4,
@@ -722,6 +729,12 @@ command_gop(char *arg)
 		}
 	} else {
 		modenum = strtoul(arg, NULL, 0);
+	}
+
+	/* Setting the current mode again would clear the screen. */
+	if (efi_gop->Mode->Mode == modenum) {
+		efi_gop_mode = modenum;
+		return;
 	}
 
 	status = uefi_call_wrapper(efi_gop->SetMode, 2, efi_gop, modenum);

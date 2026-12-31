@@ -51,6 +51,10 @@ __dead void
 reboot(void)
 {
 
+#ifdef LISPBSD_MENU
+	/* Show the output of a boot that ended here, such as a panic. */
+	lispbsd_uncapture();
+#endif
 	if (!efi_cleanuped)
 		WaitForSingleEvent(ST->ConIn->WaitForKey, 0);
 

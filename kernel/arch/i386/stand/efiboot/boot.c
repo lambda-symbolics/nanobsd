@@ -329,6 +329,10 @@ boot(void)
 		command_consdev(bootcfg_info.consdev);
 	} else {
 		clearit();
+#ifdef LISPBSD_MENU
+		/* Returns only without a menu or without graphics output. */
+		lispbsd_bootmenu();
+#endif
 		print_bootcfg_banner(bootprog_name, bootprog_rev);
 	}
 
