@@ -6,6 +6,10 @@ Nyxt with the Gecko renderer. In this build, Nyxt drives our Firefox 153.
 - clipmake builds cl-clipboard with GNU make and the Linux rules of the
   makefile of cl-clipboard.
 - nyxt is the launcher, which is installed as /usr/local/bin/nyxt.
+- theme-convert.py routes the font sizes and the corner radii of the Nyxt
+  styles through the theme. It is used again after a merge of upstream Nyxt,
+  because new upstream styles contain fixed sizes. It reports the places that
+  need a change by hand.
 - test contains the power probe and the contrast test. See test/README.
 
 The design and the status are described in docs/nyxt-gecko.org.
