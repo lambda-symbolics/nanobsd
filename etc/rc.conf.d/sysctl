@@ -1,8 +1,8 @@
-# Kernel 248 test, 2026-12-30: once kernel 248 runs, the next boot uses the
+# Kernel 249 test, 2026-12-31: once kernel 249 runs, the next boot uses the
 # boot.cfg saved in /boot.cfg.next (kernel 246 by default), so that a panic
-# in kernel 248 cannot repeat at every boot.  Remove this file after the test.
+# in kernel 249 cannot repeat at every boot.  Remove this file after the test.
 case "$(/sbin/sysctl -n kern.version 2>/dev/null)" in
-*'#248:'*)
+*'#249:'*)
 	[ -f /boot.cfg.next ] && /bin/cp /boot.cfg.next /boot.cfg
 	;;
 esac
