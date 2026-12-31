@@ -225,11 +225,26 @@ These features of 5.4.0 do not work on the Gecko renderer:
 - The pictures of pages in the buffer grid, in the buffer history and in the
   minimap are empty, because the renderer does not capture pages. A capture
   would cost a screenshot and a WebP encoding after each page load.
-- Panels, such as the Hotkeys panel and the Expedition panel, are not shown,
-  because the renderer does not implement =ffi-add-panel-buffer=. The pages of
-  the panels can be opened in normal buffers.
 - The terminal needs libghostty-vt, which is not built on LispBSD.
 - The recovery of crashed pages only exists in the CEF renderer.
+
+* Panels
+
+Panels, such as the Hotkeys panel and the buffer history panel, are shown
+beside the page. Each panel is a browser element in the box of the page in the
+Firefox window. The panels on the left are before the tab box, and the panels
+on the right are after it. Firefox sets the CSS order of the children of that
+box, so each panel gets the order of the tab box. The bridge command
+=panels-arrange= puts the panels in the order of Nyxt. The command moves the
+browser elements with =moveBefore=, which keeps the documents of the panels.
+
+Upstream Nyxt makes the panels transparent, because the CEF renderer blurs the
+page behind a panel. On Gecko, a panel is beside the page, so the background of
+the theme is behind the panel. A line in the border color of the theme
+separates each panel from the page.
+
+=userland/nyxt/test/panel-test.lisp= opens two panels, resizes one, moves one
+to the other side of the page, clicks into a panel and closes both.
 
 * Search
 
@@ -373,3 +388,6 @@ kept as the tag =gecko-5.3.3=. The contrast test found no low-contrast element
 in all Nyxt pages, in the buffer grid and in all panels. The prompt, switch and
 clipboard tests pass. Nyxt 5.4.0 is installed, and the 5.3.3 executable is kept
 as =/var/tmp/nyxt-5.3.3.bin= on the laptop.
+
+2026-12-31: Panels are shown beside the page. The panel test passes. The
+contrast test found no low-contrast element in the shown panels.
