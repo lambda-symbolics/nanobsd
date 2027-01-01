@@ -23,7 +23,7 @@ static unsigned ticks;
 #define spc_dlock(a, b) assert((a) != (b))
 #define spc_unlock(c) assert((c) == curcpu())
 #define sched_steal(a, b) (0)
-#define lpsched_min_catch(a, b) (1U)
+#define lpsched_min_catch(a, b, have) (assert((have) != 0), 1U)
 static struct cpu_info *sched_idle_migrate(void)
 {
 	cpu[0].ci_schedstate.spc_migrating = NULL;
