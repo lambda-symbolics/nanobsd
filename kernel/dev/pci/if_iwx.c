@@ -5718,9 +5718,19 @@ iwx_txd_done(struct iwx_softc *sc, struct iwx_tx_data *txd)
 static void
 iwx_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, uint16_t idx)
 {
- 	struct iwx_tx_data *txd;
+	struct iwx_tx_data *txd;
+	int count;
 
-	while (ring->tail_hw != idx) {
+	/* BA and flush notifications also supply hardware ring indices. */
+	if (idx >= sc->max_tfd_queue_size)
+		return;
+	count = idx - ring->tail_hw;
+	if (count < 0)
+		count += sc->max_tfd_queue_size;
+	if (count > ring->queued)
+		return;
+
+	while (count-- > 0) {
 		txd = &ring->data[ring->tail];
 		if (txd->m != NULL) {
 			iwx_clear_tx_desc(sc, ring, ring->tail);
@@ -5729,8 +5739,8 @@ iwx_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, uint16_t idx)
 			ring->queued--;
 		}
 		ring->tail = (ring->tail + 1) % IWX_TX_RING_COUNT;
-		ring->tail_hw = (ring->tail_hw + 1) % sc->max_tfd_queue_size;
 	}
+	ring->tail_hw = idx;
 }
 
 static void
