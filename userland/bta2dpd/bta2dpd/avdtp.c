@@ -78,48 +78,34 @@ avdtpCheckResponse(int recvfd, bool *isCommand, uint8_t *trans, uint8_t
     *signalId, uint8_t *pkt_type, uint8_t *data, size_t *datasize, uint8_t *sep)
 {
 	uint8_t buffer[1024];
+	ssize_t n;
 	size_t len;
 
 	*isCommand = false;
-	len = (size_t)read(recvfd, buffer, sizeof(buffer));
+	do {
+		n = read(recvfd, buffer, sizeof(buffer));
+	} while (n < 0 && errno == EINTR);
 
 	if (datasize)
 		*datasize = 0;
 
-	if (len < AVDTP_LEN_SUCCESS)
+	if (n < AVDTP_LEN_SUCCESS)
 		return ENOMEM;
+	len = (size_t)n;
 
 	*trans = (uint8_t)((buffer[0] & TRANSACTIONLABEL) >> TRANSACTIONLABEL_S);
 	*signalId = buffer[1] & SIGNALID_MASK;
 	if (pkt_type)
 		*pkt_type = buffer[0] & MESSAGETYPE;
 	if ((buffer[0] & MESSAGETYPE) == COMMAND) {
-		if (datasize)
-			*datasize = 0;
 		if (sep && len > 2)
 			*sep = buffer[2] >> 2;
 		*isCommand = true;
-	}
-
-	if (len == AVDTP_LEN_ERROR)
-		return buffer[2];
-	else if ((len % AVDTP_LEN_SUCCESS) == 0 &&
-	    buffer[0] & RESPONSEACCEPT) {
-		if (len == AVDTP_LEN_SUCCESS)
-			return 0;
-	}
-	if (datasize && data && len > AVDTP_LEN_SUCCESS &&
-	    buffer[0] & RESPONSEACCEPT) {
+	} else if (datasize && data && (buffer[0] & MESSAGETYPE) == RESPONSEACCEPT) {
 		memcpy(data, buffer + 2, len - 2);
 		*datasize = len - 2;
-
-		return 0;
 	}
-
-	if (isCommand)
-		return 0;
-
-	return EINVAL;
+	return 0;
 }
 	
 int

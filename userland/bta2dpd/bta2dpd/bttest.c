@@ -122,6 +122,12 @@ main(void)
 	CHECK(state == ST_STREAMING);
 	CHECK(sc == sc0);
 	(void)peer();
+	cmd(AVDTP_DISCOVER);
+	CHECK(peer() == ((RESPONSEACCEPT << 8) | AVDTP_DISCOVER));
+	CHECK(state == ST_STREAMING && sc == sc0);
+	cmd(AVDTP_GET_CAPABILITIES);
+	CHECK(peer() == ((RESPONSEACCEPT << 8) | AVDTP_GET_CAPABILITIES));
+	CHECK(state == ST_STREAMING && sc == sc0);
 
 	printf("-- sink suspends\n");
 	cmd(AVDTP_SUSPEND);
@@ -153,6 +159,17 @@ main(void)
 	CHECK(sc == sc0);
 	CHECK(event_pending(&interrupt_ev, EV_READ, NULL));
 
+	cmd(AVDTP_SUSPEND);
+	(void)peer();
+	feed(1, 1024);
+	event_loop(EVLOOP_NONBLOCK);
+	CHECK(peer() == ((COMMAND << 8) | AVDTP_START));
+	rej(AVDTP_START);
+	CHECK(state == ST_SUSPENDED && sc == sc0);
+	CHECK(!event_pending(&interrupt_ev, EV_READ, NULL));
+	cmd(AVDTP_START);
+	(void)peer();
+	CHECK(state == ST_STREAMING);
 	printf("-- sink suspends, then starts by itself\n");
 	cmd(AVDTP_SUSPEND);
 	(void)peer();
