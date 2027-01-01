@@ -217,7 +217,7 @@ static void daemonize(void);
 static void notify_ready(void);
 static void exit_func(void);
 
-static int sc;		/* avdtp streaming channel */
+static int sc = -1;	/* avdtp streaming channel */
 static int orighc;	/* avdtp listening socket */
 static int hc;		/* avdtp control/command channel */
 struct event_base *base;
@@ -760,15 +760,13 @@ do_ctlreq(int fd, short ev, void *arg)
 		case AVDTP_DISCOVER:
 			avdtpSendDiscResponseAudio(fd, fd, trans,
 			    (asSpeaker ? SNK_SEP : SRC_SEP), asSpeaker);
-			state = 1;
-			break;
+			return;
 		case AVDTP_GET_CAPABILITIES:
 			avdtpSendCapabilitiesResponseSBC(fd, fd, trans,
 			    (asSpeaker ? SNK_SEP : SRC_SEP), bitpool,
 			    frequency , channel_mode, bands, blocks,
 			    alloc_method);
-			state = 2;
-			break;
+			return;
 		case AVDTP_SET_CONFIGURATION:
 			avdtpSendAccept(fd, fd, trans, signal);
 			state = 3;
@@ -821,12 +819,14 @@ do_ctlreq(int fd, short ev, void *arg)
 			state = 3;
 			break;
 		case AVDTP_SET_CONFIGURATION:
-			if (state == 3 && !asSpeaker)
+			if (msgtype != RESPONSEACCEPT || state != 3)
+				return;
+			if (!asSpeaker)
 				avdtpOpen(fd, fd, mySepInfo.sep);
 			state = 4;
 			break;
 		case AVDTP_OPEN:
-			if (state == 4)
+			if (msgtype == RESPONSEACCEPT && state == 4)
 				state = 5;
 			break;
 		case AVDTP_SUSPEND:
@@ -838,8 +838,13 @@ do_ctlreq(int fd, short ev, void *arg)
 				stream_suspend();
 			break;
 		case AVDTP_START:
-			if (msgtype != RESPONSEACCEPT)
+			if (msgtype != RESPONSEACCEPT) {
 				log_info("The sink refused to start");
+				/* Wait for the peer, not another request per PCM block. */
+				if (state == ST_STARTING)
+					state = ST_SUSPENDED;
+				return;
+			}
 			if (state == ST_STARTING || state == ST_SUSPENDED)
 				stream_resume();
 			else if (state < 6)
@@ -861,7 +866,7 @@ do_ctlreq(int fd, short ev, void *arg)
 	 */
 	if (state != 5 && state != 6)
 		return;
-	if (state == 5 && !asSpeaker && sc != -1)
+	if (state == 5 && (asSpeaker || sc != -1))
 		return;
 
 	if (asSpeaker && state == 6) {
