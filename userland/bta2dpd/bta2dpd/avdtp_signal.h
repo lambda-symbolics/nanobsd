@@ -112,7 +112,8 @@
 
 struct avdtp_sepInfo {
 	uint8_t sep;
-	uint8_t media_Type;
+	uint8_t candidates[62];	/* SEIDs 1 through 62 */
+	size_t next, count;
 };
 
 int avdtpSendCommand(int fd, uint8_t command, uint8_t type,

@@ -109,6 +109,22 @@ main(void)
 	bitpool = 32;
 	fcntl(aud[0], F_SETFL, O_NONBLOCK);
 	hc = ctl[0];
+	printf("-- try each available audio sink once\n");
+	{
+		uint8_t list[] = { RESPONSEACCEPT, AVDTP_DISCOVER,
+		    4, 0, 10, 8, 12, 0x18, 16, 8, 16, 8, 20, 8 };
+
+		(void)write(ctl[1], list, sizeof(list));
+		do_ctlreq(hc, EV_READ, NULL);
+		CHECK(peer() == AVDTP_GET_CAPABILITIES && mySepInfo.sep == 4);
+		rej(AVDTP_GET_CAPABILITIES);
+		CHECK(peer() == AVDTP_GET_CAPABILITIES && mySepInfo.sep == 5);
+		rsp(AVDTP_GET_CAPABILITIES);
+		CHECK(peer() == -1 && state == 0);
+		(void)write(ctl[1], list, 8);
+		do_ctlreq(hc, EV_READ, NULL);
+		CHECK(peer() == -1 && state == 0);
+	}
 	sc = sc0 = med[0];
 	audfile = aud[0];
 	dontStop = true;

@@ -706,6 +706,18 @@ bt_exit(int fd)
 }
 
 static void
+try_endpoint(int fd)
+{
+	if (mySepInfo.next == mySepInfo.count) {
+		log_info("No compatible SBC audio endpoint");
+		state = 0;
+		return;
+	}
+	mySepInfo.sep = mySepInfo.candidates[mySepInfo.next++];
+	state = 2;
+	avdtpGetCapabilities(fd, fd, mySepInfo.sep);
+}
+static void
 do_ctlreq(int fd, short ev, void *arg)
 {
 	bool isCommand;
@@ -715,7 +727,6 @@ do_ctlreq(int fd, short ev, void *arg)
 	socklen_t len, mtusize;
 	static uint8_t trans;
 	uint8_t buff[1024];
-	static size_t offset = 0;
 	int result;
 
 	if(avdtpCheckResponse(fd, &isCommand, &trans, &signal, &msgtype, buff,
@@ -796,25 +807,24 @@ do_ctlreq(int fd, short ev, void *arg)
 	} else {
 		switch (signal) {
 		case AVDTP_DISCOVER:
-			if (offset >= bufflen)
-				offset = 0;
-			avdtpDiscover(buff + offset, bufflen - offset,
-			    &mySepInfo, !asSpeaker);
-			avdtpGetCapabilities(fd, fd, mySepInfo.sep);
-			break;
+			if (state != 0)
+				return;
+			avdtpDiscover(buff, bufflen, &mySepInfo, !asSpeaker);
+			try_endpoint(fd);
+			return;
 		case AVDTP_GET_CAPABILITIES:
+			if (state != 2)
+				return;
 			result = avdtpAutoConfigSBC(fd, fd, buff, bufflen,
 			    mySepInfo.sep, &frequency, &channel_mode,
 			    &alloc_method, &bitpool, &bands, &blocks,
 			    (asSpeaker ? SNK_SEP : SRC_SEP));
 
-			if (result == EINVAL) {
-				offset += 2;
-				avdtpSendCommand(hc, AVDTP_DISCOVER, 0,
-				    NULL, 0);
+			if (result) {
+				try_endpoint(fd);
+				return;
 			}
-
-			if (!result && verbose)
+			if (verbose)
 				log_debug("Bitpool value = %d", bitpool);
 			state = 3;
 			break;
