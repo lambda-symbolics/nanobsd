@@ -1073,6 +1073,9 @@ sched_changepri(struct lwp *l, pri_t pri)
 		KASSERT(lwp_locked(l, spc->spc_lwplock));
 		l->l_priority = pri;
 		spc_lock(ci);
+		/* Compare queued work against the new effective priority. */
+		if (ci->ci_onproc == l)
+			spc->spc_curpriority = lwp_eprio(l);
 		sched_resched_cpu(ci, spc->spc_maxpriority, true);
 		/* spc now unlocked */
 	} else {
@@ -1104,6 +1107,8 @@ sched_lendpri(struct lwp *l, pri_t pri)
 		l->l_inheritedprio = pri;
 		l->l_auxprio = MAX(l->l_inheritedprio, l->l_protectprio);
 		spc_lock(ci);
+		if (ci->ci_onproc == l)
+			spc->spc_curpriority = lwp_eprio(l);
 		sched_resched_cpu(ci, spc->spc_maxpriority, true);
 		/* spc now unlocked */
 	} else {
