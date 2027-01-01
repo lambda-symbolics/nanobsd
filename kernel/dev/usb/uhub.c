@@ -410,13 +410,13 @@ uhub_attach(device_t parent, device_t self, void *aux)
 
 	sc->sc_statuslen = (nports + 1 + 7) / 8;
 	sc->sc_statusbuf = kmem_alloc(sc->sc_statuslen, KM_SLEEP);
-	sc->sc_statuspend = kmem_zalloc(sc->sc_statuslen, KM_SLEEP);
+	sc->sc_statuspend = kmem_alloc(sc->sc_statuslen, KM_SLEEP);
 	sc->sc_status = kmem_alloc(sc->sc_statuslen, KM_SLEEP);
 	mutex_init(&sc->sc_lock, MUTEX_DEFAULT, IPL_SOFTUSB);
 	cv_init(&sc->sc_cv, "uhubex");
 
 	/* force initial scan */
-	memset(sc->sc_status, 0xff, sc->sc_statuslen);
+	memset(sc->sc_statuspend, 0xff, sc->sc_statuslen);
 	sc->sc_explorepending = true;
 
 	err = usbd_open_pipe_intr(iface, ed->bEndpointAddress,
@@ -604,6 +604,10 @@ uhub_explore(struct usbd_device *dev)
 	mutex_enter(&sc->sc_lock);
 	rescan = sc->sc_rescan;
 	sc->sc_rescan = false;
+	/* Only the event thread writes the snapshot it is about to scan. */
+	memcpy(sc->sc_status, sc->sc_statuspend, sc->sc_statuslen);
+	memset(sc->sc_statuspend, 0, sc->sc_statuslen);
+	sc->sc_explorepending = false;
 	mutex_exit(&sc->sc_lock);
 	if (rescan) {
 		for (port = 1; port <= hd->bNbrPorts; port++) {
@@ -933,18 +937,6 @@ uhub_explore(struct usbd_device *dev)
 				up->up_dev->ud_hub->uh_explore(up->up_dev);
 		}
 	}
-	mutex_enter(&sc->sc_lock);
-	sc->sc_explorepending = false;
-	for (int i = 0; i < sc->sc_statuslen; i++) {
-		if (sc->sc_statuspend[i] != 0) {
-			memcpy(sc->sc_status, sc->sc_statuspend,
-			    sc->sc_statuslen);
-			memset(sc->sc_statuspend, 0, sc->sc_statuslen);
-			usb_needs_explore(sc->sc_hub);
-			break;
-		}
-	}
-	mutex_exit(&sc->sc_lock);
 	if (sc->sc_first_explore) {
 		config_pending_decr(sc->sc_dev);
 		sc->sc_first_explore = false;
@@ -1096,14 +1088,18 @@ uhub_intr(struct usbd_xfer *xfer, void *addr, usbd_status status)
 	if (status == USBD_STALLED)
 		usbd_clear_endpoint_stall_async(sc->sc_ipipe);
 	else if (status == USBD_NORMAL_COMPLETION) {
+		uint32_t len;
+		bool changed = false;
 
+		usbd_get_xfer_status(xfer, NULL, NULL, &len, NULL);
 		mutex_enter(&sc->sc_lock);
 
 		DPRINTFN(5, "uhub%jd: explore pending %jd",
 		    device_unit(sc->sc_dev), sc->sc_explorepending, 0, 0);
 
 		/* merge port bitmap into pending interrupts list */
-		for (size_t i = 0; i < sc->sc_statuslen; i++) {
+		for (size_t i = 0; i < MIN(len, sc->sc_statuslen); i++) {
+			changed |= sc->sc_statusbuf[i] != 0;
 			sc->sc_statuspend[i] |= sc->sc_statusbuf[i];
 
 			DPRINTFN(5, "uhub%jd: pending/new ports "
@@ -1111,19 +1107,8 @@ uhub_intr(struct usbd_xfer *xfer, void *addr, usbd_status status)
 			    i, sc->sc_statuspend[i], sc->sc_statusbuf[i]);
 		}
 
-		if (!sc->sc_explorepending) {
+		if (changed && !sc->sc_explorepending) {
 			sc->sc_explorepending = true;
-
-			memcpy(sc->sc_status, sc->sc_statuspend,
-			    sc->sc_statuslen);
-			memset(sc->sc_statuspend, 0, sc->sc_statuslen);
-
-			for (size_t i = 0; i < sc->sc_statuslen; i++) {
-				DPRINTFN(5, "uhub%jd: exploring ports "
-				    "[%jd] %#jx", device_unit(sc->sc_dev),
-				    i, sc->sc_status[i], 0);
-			}
-
 			usb_needs_explore(sc->sc_hub);
 		}
 		mutex_exit(&sc->sc_lock);
