@@ -3,7 +3,9 @@
 set -eu
 cd "$(dirname "$0")"
 src=${1:-../../kernel/dev/hdaudio/hdaudio.c}
-./extract.sh "$src" > extracted.inc
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+./extract.sh "$src" > "$tmp/extracted.inc"
 ${CC:-cc} -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter ${CFLAGS:-} \
-    -D_DEFAULT_SOURCE hdaudio-test.c -o hdaudio-test
-./hdaudio-test "$@"
+    -D_DEFAULT_SOURCE -I"$tmp" hdaudio-test.c -o "$tmp/hdaudio-test"
+"$tmp/hdaudio-test" "$@"
