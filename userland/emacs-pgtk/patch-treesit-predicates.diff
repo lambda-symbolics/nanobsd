@@ -1,18 +1,24 @@
 --- src/treesit.c.orig	2026-10-20 14:14:13.417176423 +0200
 +++ src/treesit.c	2026-10-20 14:14:24.812222650 +0200
-@@ -2948,6 +2948,11 @@
+@@ -2948,6 +2948,17 @@
        Lisp_Object predicate = XCAR (tail);
        Lisp_Object fn = XCAR (predicate);
        Lisp_Object args = XCDR (predicate);
-+      /* Tree-sitter 0.25 and later only parse predicates ending in
-+	 `?' (or `!'), so the query expansion above writes "#match?";
-+	 accept both spellings here.  */
-+      if (SCHARS (fn) > 1 && SREF (fn, SCHARS (fn) - 1) == '?')
-+	fn = Fsubstring (fn, make_fixnum (0), make_fixnum (-1));
++      /* Accept Tree-sitter 0.25's suffixed names without allocating
++	 a substring for every predicate evaluated during fontification.  */
++      if (STRINGP (fn))
++	{
++	  if (SBYTES (fn) == 6 && !memcmp (SDATA (fn), "equal?", 6))
++	    fn = Vtreesit_str_equal;
++	  else if (SBYTES (fn) == 6 && !memcmp (SDATA (fn), "match?", 6))
++	    fn = Vtreesit_str_match;
++	  else if (SBYTES (fn) == 5 && !memcmp (SDATA (fn), "pred?", 5))
++	    fn = Vtreesit_str_pred;
++	}
        if (!NILP (Fstring_equal (fn, Vtreesit_str_equal)))
  	pass &= treesit_predicate_equal (args, captures, signal_data);
        else if (!NILP (Fstring_equal (fn, Vtreesit_str_match)))
-@@ -4357,11 +4362,11 @@
+@@ -4357,11 +4368,11 @@
    staticpro (&Vtreesit_str_plus);
    Vtreesit_str_plus = build_pure_c_string ("+");
    staticpro (&Vtreesit_str_pound_equal);
