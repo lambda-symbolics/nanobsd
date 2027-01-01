@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,7 +106,8 @@ static const struct lvsize lvsizes[] = {
 
 static libusb_device_handle *dev;
 static uint32_t tid;
-static volatile sig_atomic_t running = 1;
+static atomic_int running = 1;
+static atomic_int drain_done, disconnected;
 static int verbose;
 
 static void onsig(int s) { (void)s; running = 0; }
@@ -116,8 +118,19 @@ drain_events(void *arg)
 	unsigned char buf[64];
 	int n;
 	(void)arg;
-	while (running)
-		libusb_interrupt_transfer(dev, EP_INT, buf, sizeof(buf), &n, 200);
+	/* Keep draining through CloseSession, even after a stop signal.
+	 * The timeout bounds pthread_join(), not event delivery latency. */
+	while (!drain_done) {
+		int rc = libusb_interrupt_transfer(dev, EP_INT, buf, sizeof(buf),
+		    &n, 1000);
+		if (rc == LIBUSB_ERROR_NO_DEVICE) {
+			disconnected = 1;
+			break;
+		}
+		/* A stalled endpoint can fail immediately on every call. */
+		if (rc != 0 && rc != LIBUSB_ERROR_TIMEOUT)
+			usleep(200000);
+	}
 	return NULL;
 }
 
@@ -255,7 +268,7 @@ camera_liveview(int on, const struct lvsize *lv)
 }
 
 static void
-camera_fini(const struct lvsize *lv)
+camera_fini(void)
 {
 	set_u32(0xD06D, 0); usleep(500000);
 	set_u16(0xD052, 0); usleep(500000);
@@ -309,14 +322,16 @@ main(int argc, char **argv)
 		rc = libusb_claim_interface(dev, 0);
 		if (rc < 0) errx(1, "claim interface: %s", libusb_strerror(rc));
 	}
-	pthread_create(&evt, NULL, drain_events, NULL);
+	rc = pthread_create(&evt, NULL, drain_events, NULL);
+	if (rc != 0)
+		errx(1, "pthread_create: %s", strerror(rc));
 	if (camera_init(lv) < 0)
 		errx(1, "camera init failed");
 	lvon = 1;
 	frame = malloc(vf.maxsize);
 	if (frame == NULL) err(1, "malloc");
 
-	while (running) {
+	while (running && !disconnected) {
 		struct vcam_state st;
 		uint32_t ms = 1000;
 
@@ -336,8 +351,9 @@ main(int argc, char **argv)
 			usleep(5000);
 	}
 	if (verbose) warnx("stopping: %u frames, %u write errors", frames, dropped);
-	camera_fini(lv);
-	running = 0;
+	if (!disconnected)
+		camera_fini();
+	drain_done = 1;
 	pthread_join(evt, NULL);
 	libusb_release_interface(dev, 0);
 	libusb_close(dev);
