@@ -1191,11 +1191,10 @@ sched_preempted(struct lwp *l)
 	/*
 	 * Try to select another CPU if:
 	 *
-	 * - there is no migration pending already
-	 * - and this LWP is running on a 2nd class CPU
-	 * - or this LWP is a child of vfork() that has just done execve()
+	 * - this LWP is unbound and has no pending migration
+	 * - and it runs on a 2nd class CPU or just exec'd after vfork()
 	 */
-	if (l->l_target_cpu != NULL ||
+	if ((l->l_pflag & LP_BOUND) != 0 || l->l_target_cpu != NULL ||
 	    (cpu_is_1stclass(ci) &&
 	     (l->l_pflag & LP_TELEPORT) == 0)) {
 		return;
