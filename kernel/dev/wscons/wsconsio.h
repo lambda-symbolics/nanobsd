@@ -80,6 +80,29 @@ struct wscons_event {
 #define	WSCONS_EVENT_VSCROLL		17	/* Y axis precision scrolling */
 
 /*
+ * LispBSD: the pinch gestures of touchpads.  A pinch is a begin group, any
+ * number of update groups and an end event.  A group is a run of events
+ * that ends with the event named by the group:
+ *
+ *	begin	PINCH_SPAN_X, PINCH_SPAN_Y, PINCH_BEGIN
+ *	update	PINCH_DELTA_X, PINCH_DELTA_Y, PINCH_SPAN_X, PINCH_SPAN_Y,
+ *		PINCH_UPDATE
+ *	end	PINCH_END
+ *
+ * The span is the position of the second finger minus the position of the
+ * first finger.  The delta is the motion of the centre of the fingers in
+ * the units of WSCONS_EVENT_MOUSE_DELTA_X.  The Y axis grows upward, as for
+ * WSCONS_EVENT_MOUSE_DELTA_Y.
+ */
+#define	WSCONS_EVENT_PINCH_DELTA_X	64	/* X motion of the centre */
+#define	WSCONS_EVENT_PINCH_DELTA_Y	65	/* Y motion of the centre */
+#define	WSCONS_EVENT_PINCH_SPAN_X	66	/* X span of the fingers */
+#define	WSCONS_EVENT_PINCH_SPAN_Y	67	/* Y span of the fingers */
+#define	WSCONS_EVENT_PINCH_BEGIN	68	/* number of fingers */
+#define	WSCONS_EVENT_PINCH_UPDATE	69	/* void */
+#define	WSCONS_EVENT_PINCH_END		70	/* void */
+
+/*
  * Keyboard ioctls (0 - 31)
  */
 

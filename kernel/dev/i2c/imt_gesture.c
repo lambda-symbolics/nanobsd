@@ -16,18 +16,34 @@
  * of it if a finger is down that landed more than IMTG_THUMB_SETTLE ms
  * before or after the thumb.  Touches that land closer together are one
  * gesture.  Motion sets with one member move the pointer by the motion of
- * their centroid.  Motion sets with two members scroll.
+ * their centroid.  Motion sets with two members scroll or pinch.
  *
- * A scroll starts after the centroid has travelled scroll_start.  The
- * travel before the start is not sent, as in libinput.  The axis lock is
- * the one of tp_gesture_apply_scroll_constraints() in libinput.  The
- * engine keeps a decaying vector of the recent travel and counts the time
- * spent moving along each axis.  An axis is unlocked after 100 ms of
- * travel along it, and the other axis locks again if it had less than
- * 50 ms.  A diagonal vector longer than 5 mm unlocks both axes until the
- * fingers lift.  Before an axis is unlocked, the direction of the vector
- * decides.  The vector starts with the travel before the start, so that
- * the direction of the first scroll action is known.  Clients such as
+ * Two fingers start an undecided gesture.  The decision between a scroll and
+ * a pinch is the one of tp_gesture_detect_motion_gestures() in libinput:
+ *
+ *	- Nothing is decided until one finger has moved 1 mm.
+ *	- Fingers that are within 40 mm horizontally and 7 mm vertically of
+ *	  each other scroll after 150 ms.
+ *	- A finger that moves 4 mm while the other stays within 1.5 mm
+ *	  scrolls.  libinput takes a still lower finger for a thumb here.
+ *	  The engine has its own thumb detection and scrolls.
+ *	- If both fingers have moved 1.5 mm, fingers that move in the same or
+ *	  neighbouring directions scroll, and all others pinch.
+ *
+ * A scroll turns into a pinch if both fingers move 1.5 mm in directions
+ * that are not the same or neighbouring within 300 ms after they came
+ * down.  A pinch lasts until the fingers lift, so a pinch can also move the
+ * centroid.  Clients such as Firefox pan by that motion.
+ *
+ * The travel before a scroll is decided is not sent, as in libinput.  The
+ * axis lock is the one of tp_gesture_apply_scroll_constraints() in
+ * libinput.  The engine keeps a decaying vector of the recent travel and
+ * counts the time spent moving along each axis.  An axis is unlocked after
+ * 100 ms of travel along it, and the other axis locks again if it had less
+ * than 50 ms.  A diagonal vector longer than 5 mm unlocks both axes until
+ * the fingers lift.  Before an axis is unlocked, the direction of the
+ * vector decides.  The vector starts with the travel before the decision,
+ * so that the direction of the first scroll action is known.  Clients such as
  * Firefox start a horizontal swipe if the first scroll action of a
  * gesture is mostly horizontal.
  *
@@ -66,6 +82,21 @@
 #define IMTG_SLOPE_75		373
 #define IMTG_VEC_SCALE		16	/* the vector counts 1/16 pad units */
 
+/*
+ * The times of the decision between a scroll and a pinch in libinput, in
+ * ms.  Close fingers scroll after IMTG_SWIPE_TIMEOUT.  A scroll can still
+ * turn into a pinch until IMTG_PINCH_TIMEOUT.
+ */
+#define IMTG_SWIPE_TIMEOUT	150
+#define IMTG_PINCH_TIMEOUT	300
+
+/* The tangents of 4.5, 40.5, 49.5 and 85.5 degrees, scaled by 100000 */
+#define IMTG_TAN_SCALE		100000LL
+#define IMTG_TAN_4_5		7870LL
+#define IMTG_TAN_40_5		85408LL
+#define IMTG_TAN_49_5		117085LL
+#define IMTG_TAN_85_5		1270620LL
+
 static const struct imtg_state imtg_zero;
 
 static int
@@ -101,6 +132,7 @@ imtg_emit(const struct imtg_state *g, struct imtg_out *out, int type,
 	a->type = type;
 	a->dx = dx;
 	a->dy = dy;
+	a->sx = a->sy = 0;
 	a->buttons = g->out_btn;
 	a->ms = ms;
 }
@@ -525,34 +557,53 @@ imtg_dragging(const struct imtg_state *g)
 }
 
 /*
- * End the scroll if the motion set no longer has two members or a drag is
- * in progress.  The stop action is only emitted if the scroll moved.
+ * End the gesture of two fingers if the motion set no longer consists of
+ * the same two fingers or a drag is in progress.  A scroll ends with a stop
+ * action if the scroll moved.  A pinch ends with an end action.
  */
 static void
-imtg_scroll_end(struct imtg_state *g, const struct imtg_config *cfg,
+imtg_two_end(struct imtg_state *g, const struct imtg_config *cfg,
     struct imtg_out *out)
 {
 	unsigned int ids;
 	int n, x, y;
 
-	if (!g->in_scroll)
+	if (g->two == IMTG_TWO_NONE)
 		return;
 	n = imtg_motion_set(g, cfg, &ids, &x, &y);
-	if (n == 2 && !imtg_dragging(g))
+	if (n == 2 && ids == g->two_ids && !imtg_dragging(g))
 		return;
 	if (g->scrolled)
 		imtg_emit(g, out, IMTG_ACT_SCROLL_STOP, 0, 0, 0);
-	g->in_scroll = 0;
+	if (g->two == IMTG_TWO_PINCH)
+		imtg_emit(g, out, IMTG_ACT_PINCH_END, 0, 0, 0);
+	g->two = IMTG_TWO_NONE;
 	g->scrolled = 0;
 }
 
-
-/* Reset the start and the axis lock for a new scroll. */
+/*
+ * Start an undecided gesture of the two fingers IDS at time NOW.  The
+ * positions of the fingers are the start of the travel that decides
+ * between a scroll and a pinch.
+ */
 static void
-imtg_scroll_begin(struct imtg_state *g)
+imtg_two_begin(struct imtg_state *g, const struct imtg_config *cfg,
+    unsigned int ids, unsigned int now)
 {
+	int i, k = 0;
 
-	g->sc_started = 0;
+	for (i = 0; i < IMTG_MAX_TOUCHES && k < 2; i++) {
+		if (!imtg_in_motion(g, cfg, &g->t[i]))
+			continue;
+		g->two_i[k] = i;
+		g->two_x0[k] = g->t[i].x;
+		g->two_y0[k] = g->t[i].y;
+		k++;
+	}
+	g->two = IMTG_TWO_UNKNOWN;
+	g->two_ids = ids;
+	g->two_t0 = now;
+	g->scrolled = 0;
 	g->sc_holdx = g->sc_holdy = 0;
 	g->sc_vx = g->sc_vy = 0;
 	g->sc_tprev = 0;
@@ -671,32 +722,25 @@ imtg_scroll_lock(struct imtg_state *g, const struct imtg_config *cfg,
 }
 
 /*
- * Handle the scroll travel DX, DY of a frame at time NOW.  The travel is
- * held back until it reaches scroll_start.  It then seeds the vector of the
- * axis lock.
+ * Start a scroll at time NOW.  The travel before the decision is not sent.
+ * It seeds the vector of the axis lock instead.
  */
+static void
+imtg_scroll_start(struct imtg_state *g, unsigned int now)
+{
+
+	g->two = IMTG_TWO_SCROLL;
+	g->sc_vx = g->sc_holdx * IMTG_VEC_SCALE;
+	g->sc_vy = g->sc_holdy * IMTG_VEC_SCALE;
+	g->sc_tprev = now;
+}
+
+/* Handle the scroll travel DX, DY of a frame at time NOW. */
 static void
 imtg_scroll(struct imtg_state *g, const struct imtg_config *cfg,
     int dx, int dy, unsigned int now, struct imtg_out *out)
 {
-	long long d2, s2;
 
-	if (!g->sc_started) {
-		g->sc_holdx += dx;
-		g->sc_holdy += dy;
-		d2 = (long long)g->sc_holdx * g->sc_holdx +
-		    (long long)g->sc_holdy * g->sc_holdy;
-		s2 = (long long)cfg->scroll_start * cfg->scroll_start;
-		if (d2 < s2)
-			return;
-		g->sc_started = 1;
-		if (cfg->scroll_start > 0) {
-			g->sc_vx = g->sc_holdx * IMTG_VEC_SCALE;
-			g->sc_vy = g->sc_holdy * IMTG_VEC_SCALE;
-			g->sc_tprev = now;
-			return;
-		}
-	}
 	if (cfg->scroll_lock)
 		imtg_scroll_lock(g, cfg, &dx, &dy, now);
 	if (dx != 0 || dy != 0) {
@@ -706,8 +750,237 @@ imtg_scroll(struct imtg_state *g, const struct imtg_config *cfg,
 }
 
 /*
- * Emit pointer motion or scrolling from the centroid of the motion set at
- * time NOW.  A delta is only computed between frames with the same members.
+ * Return the directions of the travel DX, DY as a mask of IMTG_DIR_* bits.
+ * This is xy_get_direction() of libinput in integers.  A travel shorter
+ * than 2 mm on both axes gets three neighbouring directions.  A longer
+ * travel gets one direction if it lies within 4.5 degrees of it, and two
+ * neighbouring directions otherwise.
+ */
+int
+imtg_direction(int dx, int dy, int upmm)
+{
+	long long ax, ay;
+	int h, v, d;
+
+	ax = imtg_abs(dx);
+	ay = imtg_abs(dy);
+	h = dx > 0 ? IMTG_DIR_E : IMTG_DIR_W;
+	v = dy > 0 ? IMTG_DIR_S : IMTG_DIR_N;
+	if (dx > 0)
+		d = dy > 0 ? IMTG_DIR_SE : IMTG_DIR_NE;
+	else
+		d = dy > 0 ? IMTG_DIR_SW : IMTG_DIR_NW;
+
+	if (ax < 2LL * upmm && ay < 2LL * upmm) {
+		if (dx != 0 && dy != 0)
+			return h | d | v;
+		if (dx > 0)
+			return IMTG_DIR_NE | IMTG_DIR_E | IMTG_DIR_SE;
+		if (dx < 0)
+			return IMTG_DIR_NW | IMTG_DIR_W | IMTG_DIR_SW;
+		if (dy > 0)
+			return IMTG_DIR_SE | IMTG_DIR_S | IMTG_DIR_SW;
+		if (dy < 0)
+			return IMTG_DIR_NE | IMTG_DIR_N | IMTG_DIR_NW;
+		return IMTG_DIR_UNDEFINED;
+	}
+
+	/* The angle from the horizontal axis against 4.5, 40.5, 49.5, 85.5 */
+	if (ay * IMTG_TAN_SCALE < ax * IMTG_TAN_4_5)
+		return h;
+	if (ay * IMTG_TAN_SCALE < ax * IMTG_TAN_40_5)
+		return h | d;
+	if (ay * IMTG_TAN_SCALE < ax * IMTG_TAN_49_5)
+		return d;
+	if (ay * IMTG_TAN_SCALE < ax * IMTG_TAN_85_5)
+		return d | v;
+	return v;
+}
+
+/*
+ * Return nonzero if the direction masks D1 and D2 share a direction or
+ * contain neighbouring directions.  This is tp_gesture_same_directions()
+ * of libinput.
+ */
+int
+imtg_same_directions(int d1, int d2)
+{
+
+	return ((d1 | (d1 >> 1)) & d2) || ((d2 | (d2 >> 1)) & d1) ||
+	    ((d1 & IMTG_DIR_NW) && (d2 & IMTG_DIR_N)) ||
+	    ((d2 & IMTG_DIR_NW) && (d1 & IMTG_DIR_N));
+}
+
+/*
+ * Store the travel of finger K of the gesture of two fingers since the
+ * gesture began in *DXP and *DYP.  Returns the square of the length of the
+ * travel.
+ */
+static long long
+imtg_two_travel(const struct imtg_state *g, int k, int *dxp, int *dyp)
+{
+	const struct imtg_touch *t = &g->t[g->two_i[k]];
+
+	*dxp = t->x - g->two_x0[k];
+	*dyp = t->y - g->two_y0[k];
+	return (long long)*dxp * *dxp + (long long)*dyp * *dyp;
+}
+
+/*
+ * Return nonzero if both fingers travelled at least 1.5 mm in directions
+ * that are not the same or neighbouring.  This is tp_gesture_is_pinch() of
+ * libinput.
+ */
+static int
+imtg_is_pinch(const struct imtg_state *g, const struct imtg_config *cfg)
+{
+	long long t1, t2, min2;
+	int x1, y1, x2, y2;
+
+	t1 = imtg_two_travel(g, 0, &x1, &y1);
+	t2 = imtg_two_travel(g, 1, &x2, &y2);
+	/* 4 * travel^2 against 9 * upmm^2 compares the travel to 1.5 mm */
+	min2 = 9LL * cfg->upmm * cfg->upmm;
+	if (4 * t1 < min2 || 4 * t2 < min2)
+		return 0;
+	return !imtg_same_directions(imtg_direction(x1, y1, cfg->upmm),
+	    imtg_direction(x2, y2, cfg->upmm));
+}
+
+/* Return the span of the two fingers in *SXP and *SYP. */
+static void
+imtg_span(const struct imtg_state *g, int *sxp, int *syp)
+{
+	const struct imtg_touch *a = &g->t[g->two_i[0]];
+	const struct imtg_touch *b = &g->t[g->two_i[1]];
+
+	*sxp = b->x - a->x;
+	*syp = b->y - a->y;
+}
+
+/* Append a pinch action of kind TYPE with the motion DX, DY to OUT. */
+static void
+imtg_emit_pinch(struct imtg_state *g, struct imtg_out *out, int type,
+    int dx, int dy)
+{
+	int sx, sy;
+
+	imtg_span(g, &sx, &sy);
+	imtg_emit(g, out, type, dx, dy, 0);
+	if (out->dropped == 0) {
+		out->act[out->n - 1].sx = sx;
+		out->act[out->n - 1].sy = sy;
+	}
+	g->pinch_sx = sx;
+	g->pinch_sy = sy;
+}
+
+/*
+ * Start a pinch.  A scroll that ran before the pinch is stopped first.
+ */
+static void
+imtg_pinch_start(struct imtg_state *g, struct imtg_out *out)
+{
+
+	if (g->scrolled)
+		imtg_emit(g, out, IMTG_ACT_SCROLL_STOP, 0, 0, 0);
+	g->scrolled = 0;
+	g->two = IMTG_TWO_PINCH;
+	imtg_emit_pinch(g, out, IMTG_ACT_PINCH_BEGIN, 0, 0);
+}
+
+/*
+ * Decide between a scroll and a pinch at time NOW.  This is the part of
+ * tp_gesture_detect_motion_gestures() of libinput for two fingers, without
+ * the thumb suppression.  The engine has its own thumb detection.  The
+ * gesture stays undecided if neither rule applies.
+ */
+static void
+imtg_two_decide(struct imtg_state *g, const struct imtg_config *cfg,
+    unsigned int now, struct imtg_out *out)
+{
+	const struct imtg_touch *a = &g->t[g->two_i[0]];
+	const struct imtg_touch *b = &g->t[g->two_i[1]];
+	long long t1, t2, mm2;
+	int x1, y1, x2, y2, still1, still2;
+
+	t1 = imtg_two_travel(g, 0, &x1, &y1);
+	t2 = imtg_two_travel(g, 1, &x2, &y2);
+	mm2 = (long long)cfg->upmm * cfg->upmm;
+
+	/* Nothing is decided until a finger has moved 1 mm. */
+	if (t1 < mm2 && t2 < mm2)
+		return;
+
+	/* Fingers within 40 mm by 7 mm of each other scroll after 150 ms. */
+	if (imtg_abs(a->x - b->x) < 40 * cfg->upmm &&
+	    imtg_abs(a->y - b->y) < 7 * cfg->upmm &&
+	    imtg_since(now, g->two_t0) > IMTG_SWIPE_TIMEOUT) {
+		imtg_scroll_start(g, now);
+		return;
+	}
+
+	/* A finger that moves 4 mm next to one that stays within 1.5 mm */
+	still1 = 4 * t1 < 9 * mm2;
+	still2 = 4 * t2 < 9 * mm2;
+	if ((t1 >= 16 * mm2 && still2) || (t2 >= 16 * mm2 && still1)) {
+		imtg_scroll_start(g, now);
+		return;
+	}
+	if (still1 || still2)
+		return;
+
+	/* Both fingers moved 1.5 mm.  The directions decide. */
+	if (cfg->pinch &&
+	    !imtg_same_directions(imtg_direction(x1, y1, cfg->upmm),
+	    imtg_direction(x2, y2, cfg->upmm)))
+		imtg_pinch_start(g, out);
+	else
+		imtg_scroll_start(g, now);
+}
+
+/*
+ * Handle the centroid travel DX, DY of two fingers at time NOW.  The travel
+ * of an undecided gesture is held back.  A scroll turns into a pinch if the
+ * fingers pinch within IMTG_PINCH_TIMEOUT ms after they came down.  A pinch
+ * action is emitted if the centroid or the span changed.
+ */
+static void
+imtg_two(struct imtg_state *g, const struct imtg_config *cfg, int dx,
+    int dy, unsigned int now, struct imtg_out *out)
+{
+	int sx, sy;
+
+	switch (g->two) {
+	case IMTG_TWO_UNKNOWN:
+		g->sc_holdx += dx;
+		g->sc_holdy += dy;
+		imtg_two_decide(g, cfg, now, out);
+		break;
+	case IMTG_TWO_SCROLL:
+		if (cfg->pinch &&
+		    imtg_since(now, g->two_t0) < IMTG_PINCH_TIMEOUT &&
+		    imtg_is_pinch(g, cfg)) {
+			imtg_pinch_start(g, out);
+			break;
+		}
+		if (dx != 0 || dy != 0)
+			imtg_scroll(g, cfg, dx, dy, now, out);
+		break;
+	case IMTG_TWO_PINCH:
+		imtg_span(g, &sx, &sy);
+		if (dx != 0 || dy != 0 || sx != g->pinch_sx ||
+		    sy != g->pinch_sy)
+			imtg_emit_pinch(g, out, IMTG_ACT_PINCH, dx, dy);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Emit pointer motion, scrolling or pinches from the motion set at time
+ * NOW.  A delta is only computed between frames with the same members.
  */
 static void
 imtg_motion(struct imtg_state *g, const struct imtg_config *cfg,
@@ -727,13 +1000,11 @@ imtg_motion(struct imtg_state *g, const struct imtg_config *cfg,
 
 	/* A drag moves the pointer with any number of fingers. */
 	drag = imtg_dragging(g);
-	imtg_scroll_end(g, cfg, out);
+	imtg_two_end(g, cfg, out);
 	if (n == 2 && !drag) {
-		if (!g->in_scroll)
-			imtg_scroll_begin(g);
-		g->in_scroll = 1;
-		if (dx != 0 || dy != 0)
-			imtg_scroll(g, cfg, dx, dy, now, out);
+		if (g->two == IMTG_TWO_NONE)
+			imtg_two_begin(g, cfg, ids, now);
+		imtg_two(g, cfg, dx, dy, now, out);
 	} else if ((n == 1 || drag) && (dx != 0 || dy != 0))
 		imtg_emit(g, out, IMTG_ACT_MOTION, dx, dy, 0);
 
@@ -779,8 +1050,8 @@ imtg_frame(struct imtg_state *g, const struct imtg_config *cfg,
 	out->dropped = 0;
 	imtg_tap_config(g, cfg, out);
 	imtg_update_touches(g, cfg, c, n, now, last_key);
-	/* A scroll that ends in this frame stops before any click. */
-	imtg_scroll_end(g, cfg, out);
+	/* A scroll or pinch that ends in this frame stops before any click. */
+	imtg_two_end(g, cfg, out);
 	imtg_physical(g, cfg, button, out);
 	imtg_tap_frame(g, cfg, now, out);
 	imtg_motion(g, cfg, now, out);

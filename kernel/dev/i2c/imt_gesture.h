@@ -4,10 +4,10 @@
  * A gesture engine for Windows Precision Touchpads.
  *
  * The engine turns assembled contact frames into pointer actions: motion,
- * button changes, scrolling and requests for a timer.  It implements palm
- * rejection, thumb rejection, disable while typing, tap to click, tap and
- * drag, clickfinger and two-finger scrolling with the axis lock of
- * libinput.
+ * button changes, scrolling, pinches and requests for a timer.  It
+ * implements palm rejection, thumb rejection, disable while typing, tap to
+ * click, tap and drag, clickfinger, two-finger scrolling with the axis lock
+ * of libinput and two-finger pinches.
  *
  * The engine is plain C without kernel or libc headers, so the same file is
  * compiled into the kernel and into a userland test program.  All times are
@@ -33,6 +33,29 @@
 #define IMTG_ACT_SCROLL_STOP	4	/* the end of a scroll sequence */
 #define IMTG_ACT_TIMER		5	/* ms: arm the timer, replacing any */
 #define IMTG_ACT_TIMER_CANCEL	6	/* stop the timer */
+#define IMTG_ACT_PINCH_BEGIN	7	/* sx, sy: the start of a pinch */
+#define IMTG_ACT_PINCH		8	/* dx, dy, sx, sy: pinch motion */
+#define IMTG_ACT_PINCH_END	9	/* the end of a pinch */
+
+/*
+ * The directions of a travel, as in libinput.  The Y axis of the pad grows
+ * downward, so S is a travel toward the bottom edge.
+ */
+#define IMTG_DIR_N		0x01
+#define IMTG_DIR_NE		0x02
+#define IMTG_DIR_E		0x04
+#define IMTG_DIR_SE		0x08
+#define IMTG_DIR_S		0x10
+#define IMTG_DIR_SW		0x20
+#define IMTG_DIR_W		0x40
+#define IMTG_DIR_NW		0x80
+#define IMTG_DIR_UNDEFINED	0xff
+
+/* The states of a gesture with two fingers. */
+#define IMTG_TWO_NONE		0	/* the motion set has no two fingers */
+#define IMTG_TWO_UNKNOWN	1	/* scroll or pinch is not decided */
+#define IMTG_TWO_SCROLL		2	/* the fingers scroll */
+#define IMTG_TWO_PINCH		3	/* the fingers pinch */
 
 /* The states of the tap machine. */
 #define IMTG_TAP_IDLE		0	/* no click is pending */
@@ -65,15 +88,19 @@ struct imtg_config {
 	int	dwt_ms;		/* the typing window after a key press */
 	int	clickfinger;	/* the finger count sets the click button */
 	int	jump_limit;	/* larger deltas in one frame are dropped */
-	int	scroll_start;	/* travel of two fingers that starts a scroll */
 	int	scroll_lock;	/* lock a scroll to one axis, as libinput does */
+	int	pinch;		/* two fingers that move apart or together pinch */
 	int	upmm;		/* pad units per mm */
 };
 
-/* One action of an imtg_out list. */
+/*
+ * One action of an imtg_out list.  The span of a pinch is the position of
+ * the second finger minus the position of the first finger.
+ */
 struct imtg_action {
 	int		type;		/* one of IMTG_ACT_* */
 	int		dx, dy;		/* motion or scroll, in pad units */
+	int		sx, sy;		/* the span of a pinch, in pad units */
 	unsigned int	buttons;	/* the button state after the action */
 	int		ms;		/* timer delay */
 };
@@ -108,12 +135,18 @@ struct imtg_state {
 	int		prev_n;		/* size of the previous motion set */
 	unsigned int	prev_ids;	/* contact ids of that set */
 	int		prev_x, prev_y;	/* centroid of that set */
-	int		in_scroll;	/* two fingers are scrolling */
-	int		scrolled;	/* a scroll action was emitted */
 
-	/* the start and the axis lock of a scroll */
-	int		sc_started;	/* the fingers moved scroll_start */
-	int		sc_holdx, sc_holdy; /* the travel before the start */
+	/* the gesture of two fingers */
+	int		two;		/* one of IMTG_TWO_* */
+	unsigned int	two_ids;	/* contact ids of the two fingers */
+	unsigned int	two_t0;		/* the time the two fingers came down */
+	int		two_i[2];	/* the slots of the fingers in t */
+	int		two_x0[2], two_y0[2]; /* the positions at that time */
+	int		scrolled;	/* a scroll action was emitted */
+	int		pinch_sx, pinch_sy; /* the span of the last pinch action */
+
+	/* the axis lock of a scroll */
+	int		sc_holdx, sc_holdy; /* the travel before the decision */
 	int		sc_vx, sc_vy;	/* decayed travel, in 1/16 pad units */
 	unsigned int	sc_tprev;	/* the time of the previous travel */
 	int		sc_dur_h, sc_dur_v; /* ms of travel along each axis */
@@ -143,5 +176,7 @@ void	imtg_button(struct imtg_state *, const struct imtg_config *, int,
 	    struct imtg_out *);
 void	imtg_timeout(struct imtg_state *, const struct imtg_config *,
 	    unsigned int, struct imtg_out *);
+int	imtg_direction(int, int, int);
+int	imtg_same_directions(int, int);
 
 #endif	/* _DEV_I2C_IMT_GESTURE_H_ */

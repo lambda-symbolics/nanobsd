@@ -4,7 +4,7 @@
  * Build and run it with the Makefile in this directory, or by hand:
  *
  *	cc -Wall -Wextra -Werror -I.. -o imt_gesture_test \
- *	    imt_gesture_test.c ../imt_gesture.c && ./imt_gesture_test
+ *	    imt_gesture_test.c ../imt_gesture.c -lm && ./imt_gesture_test
  *
  * Every step feeds the engine one frame, one button change or one timeout
  * and compares the actions with an expected log.  The log contains one word
@@ -14,10 +14,14 @@
  *	B<mask>		button state in hex (1 left, 2 middle, 4 right)
  *	S<dx>,<dy>	scroll motion
  *	X		scroll stop
+ *	PB<sx>,<sy>	pinch begin with the span
+ *	P<dx>,<dy>/<sx>,<sy>	pinch motion and span
+ *	PE		pinch end
  *	T<ms>		timer request
  *	C		timer cancel
  */
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,8 +51,8 @@ default_config(void)
 	cfg.dwt_ms = 300;
 	cfg.clickfinger = 1;
 	cfg.jump_limit = 400;
-	cfg.scroll_start = 30;
 	cfg.scroll_lock = 1;
+	cfg.pinch = 1;
 	cfg.upmm = 30;
 }
 
@@ -92,6 +96,18 @@ format(const struct imtg_out *out)
 		case IMTG_ACT_SCROLL_STOP:
 			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
 			    "X");
+			break;
+		case IMTG_ACT_PINCH_BEGIN:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "PB%d,%d", a->sx, a->sy);
+			break;
+		case IMTG_ACT_PINCH:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "P%d,%d/%d,%d", a->dx, a->dy, a->sx, a->sy);
+			break;
+		case IMTG_ACT_PINCH_END:
+			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
+			    "PE");
 			break;
 		case IMTG_ACT_TIMER:
 			len += (size_t)snprintf(buf + len, sizeof(buf) - len,
@@ -281,8 +297,9 @@ test_multi_finger_taps(void)
 }
 
 /*
- * Test that two fingers scroll after a travel of scroll_start, and that the
- * scroll ends with a stop.
+ * Test that two fingers scroll after both moved 1.5 mm in the same
+ * direction, and that the scroll ends with a stop.  The travel up to the
+ * decision is not sent.
  */
 static void
 test_two_finger_scroll(void)
@@ -295,9 +312,11 @@ test_two_finger_scroll(void)
 	    1020), "");
 	expect("scroll start", frame(8020, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
 	    1040), "");
-	/* The vertical travel locks out the horizontal part. */
 	expect("scroll 3", frame(8030, 0, 2, 0, 1, 1010, 1080, 1, 1, 1310,
-	    1080), "S0,40");
+	    1080), "");
+	/* The vertical travel locks out the horizontal part. */
+	expect("scroll 4", frame(8040, 0, 2, 0, 1, 1020, 1120, 1, 1, 1320,
+	    1120), "S0,40");
 	expect("scroll lift", frame(8100, 0, 0), "X");
 
 	/* A change of the finger count ends the scroll too. */
@@ -306,10 +325,12 @@ test_two_finger_scroll(void)
 	expect("scroll2 start", frame(8205, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
 	    1040), "");
 	expect("scroll2 1", frame(8210, 0, 2, 0, 1, 1000, 1100, 1, 1, 1300,
-	    1100), "S0,60");
-	expect("scroll2 one up", frame(8220, 0, 1, 0, 1, 1000, 1100), "X");
-	expect("scroll2 rest", frame(8225, 0, 1, 0, 1, 1000, 1100), "");
-	expect("scroll2 move", frame(8230, 0, 1, 0, 1, 1000, 1110), "M0,10");
+	    1100), "");
+	expect("scroll2 2", frame(8215, 0, 2, 0, 1, 1000, 1160, 1, 1, 1300,
+	    1160), "S0,60");
+	expect("scroll2 one up", frame(8220, 0, 1, 0, 1, 1000, 1160), "X");
+	expect("scroll2 rest", frame(8225, 0, 1, 0, 1, 1000, 1160), "");
+	expect("scroll2 move", frame(8230, 0, 1, 0, 1, 1000, 1170), "M0,10");
 	expect("scroll2 lift", frame(8240, 0, 0), "");
 
 	/* A finger that turns into a palm ends the scroll. */
@@ -318,11 +339,13 @@ test_two_finger_scroll(void)
 	expect("scroll3 start", frame(8255, 0, 2, 0, 1, 1000, 1040, 1, 1, 1300,
 	    1040), "");
 	expect("scroll3 1", frame(8260, 0, 2, 0, 1, 1000, 1100, 1, 1, 1300,
-	    1100), "S0,60");
-	expect("scroll3 palm", frame(8270, 0, 2, 0, 1, 1000, 1110, 1, 0, 1300,
-	    1110), "X");
-	expect("scroll3 move", frame(8280, 0, 2, 0, 1, 1000, 1120, 1, 1, 1300,
-	    1120), "M0,10");
+	    1100), "");
+	expect("scroll3 2", frame(8265, 0, 2, 0, 1, 1000, 1150, 1, 1, 1300,
+	    1150), "S0,50");
+	expect("scroll3 palm", frame(8270, 0, 2, 0, 1, 1000, 1160, 1, 0, 1300,
+	    1160), "X");
+	expect("scroll3 move", frame(8280, 0, 2, 0, 1, 1000, 1170, 1, 1, 1300,
+	    1170), "M0,10");
 	expect("scroll3 lift", frame(8290, 0, 0), "");
 
 	/* A two-finger tap without motion sends no stop. */
@@ -342,7 +365,7 @@ pair(unsigned int now, int x, int y)
 	return frame(now, 0, 2, 0, 1, x, y, 1, 1, x + 300, y);
 }
 
-/* Test that a travel shorter than scroll_start does not scroll. */
+/* Test that a travel shorter than 1 mm does not decide a gesture. */
 static void
 test_scroll_start(void)
 {
@@ -355,12 +378,6 @@ test_scroll_start(void)
 	expect("jitter 3", pair(30030, 1010, 1020), "");
 	expect("jitter 4", pair(30040, 1000, 1000), "");
 	expect("jitter lift", frame(30100, 0, 0), "");
-
-	/* Without a start distance the first travel scrolls. */
-	cfg.scroll_start = 0;
-	expect("nostart land", pair(30200, 1000, 1000), "");
-	expect("nostart 1", pair(30210, 1000, 1010), "S0,10");
-	expect("nostart lift", frame(30300, 0, 0), "X");
 }
 
 /*
@@ -384,7 +401,9 @@ test_scroll_vertical_drift(void)
 		x += 8;
 		y += 20;
 		snprintf(what, sizeof(what), "drift %d", i);
-		expect(what, pair(31030 + 10 * (unsigned int)i, x, y), "S0,20");
+		/* The first of these frames decides the scroll. */
+		expect(what, pair(31030 + 10 * (unsigned int)i, x, y),
+		    i == 0 ? "" : "S0,20");
 	}
 	expect("drift jerk", pair(31150, x + 30, y + 5), "S0,5");
 	expect("drift lift", frame(31200, 0, 0), "X");
@@ -400,8 +419,9 @@ test_scroll_horizontal(void)
 	expect("hswipe land", pair(32000, 1000, 1000), "");
 	expect("hswipe 1", pair(32010, 1020, 1003), "");
 	expect("hswipe start", pair(32020, 1040, 1006), "");
-	expect("hswipe 2", pair(32030, 1060, 1010), "S20,0");
+	expect("hswipe 2", pair(32030, 1060, 1010), "");
 	expect("hswipe 3", pair(32040, 1080, 1014), "S20,0");
+	expect("hswipe 4", pair(32050, 1100, 1018), "S20,0");
 	expect("hswipe lift", frame(32100, 0, 0), "X");
 }
 
@@ -481,8 +501,259 @@ test_scroll_lock_off(void)
 	cfg.scroll_lock = 0;
 	expect("nolock land", pair(35000, 1000, 1000), "");
 	expect("nolock start", pair(35010, 1010, 1040), "");
-	expect("nolock 1", pair(35020, 1018, 1060), "S8,20");
+	expect("nolock 1", pair(35020, 1018, 1060), "");
+	expect("nolock 2", pair(35030, 1026, 1080), "S8,20");
 	expect("nolock lift", frame(35100, 0, 0), "X");
+}
+
+/* Feed a frame at time NOW with finger 0 at X1, Y1 and finger 1 at X2, Y2. */
+static const char *
+two(unsigned int now, int x1, int y1, int x2, int y2)
+{
+
+	return frame(now, 0, 2, 0, 1, x1, y1, 1, 1, x2, y2);
+}
+
+/*
+ * Test that two fingers that spread apart pinch after both moved 1.5 mm,
+ * and that the pinch ends when the fingers lift.
+ */
+static void
+test_pinch_spread(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	expect("spread land", two(40000, 1000, 1000, 1300, 1000), "");
+	expect("spread 1", two(40010, 980, 1000, 1320, 1000), "");
+	expect("spread 2", two(40020, 960, 1000, 1340, 1000), "");
+	expect("spread begin", two(40030, 940, 1000, 1360, 1000), "PB420,0");
+	expect("spread 3", two(40040, 920, 1000, 1380, 1000), "P0,0/460,0");
+	expect("spread still", two(40050, 920, 1000, 1380, 1000), "");
+	expect("spread lift", frame(40100, 0, 0), "PE");
+
+	/* Fingers that come together pinch too. */
+	expect("close land", two(40200, 1000, 1000, 1300, 1300), "");
+	expect("close 1", two(40210, 1030, 1030, 1270, 1270), "");
+	expect("close begin", two(40220, 1040, 1040, 1260, 1260),
+	    "PB220,220");
+	expect("close 2", two(40230, 1060, 1060, 1240, 1240),
+	    "P0,0/180,180");
+	expect("close lift", frame(40300, 0, 0), "PE");
+}
+
+/*
+ * Test that a pinch stays a pinch if the fingers move together, so that
+ * the motion of the centroid pans, and that a pinch can zoom again after
+ * a pan.  No scroll is sent.
+ */
+static void
+test_pinch_pan(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	expect("pan land", two(41000, 1000, 1000, 1300, 1000), "");
+	expect("pan 1", two(41010, 980, 1000, 1320, 1000), "");
+	expect("pan 2", two(41020, 960, 1000, 1340, 1000), "");
+	expect("pan begin", two(41030, 940, 1000, 1360, 1000), "PB420,0");
+	expect("pan right", two(41040, 970, 1000, 1390, 1000), "P30,0/420,0");
+	expect("pan down", two(41050, 970, 1040, 1390, 1040), "P0,40/420,0");
+	expect("pan late", two(41500, 970, 1100, 1390, 1100), "P0,60/420,0");
+	expect("pan zoom", two(41510, 1000, 1100, 1360, 1100), "P0,0/360,0");
+	expect("pan lift", frame(41600, 0, 0), "PE");
+}
+
+/*
+ * Test that a scroll turns into a pinch if the fingers pinch within 300 ms,
+ * and that it stays a scroll after that.
+ */
+static void
+test_pinch_after_scroll(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	expect("sp land", two(42000, 1000, 1000, 1300, 1000), "");
+	expect("sp 1", two(42010, 1000, 960, 1300, 960), "");
+	expect("sp scroll", two(42020, 1000, 940, 1300, 940), "");
+	expect("sp 2", two(42030, 1000, 920, 1300, 920), "S0,-20");
+	expect("sp pinch", two(42040, 900, 920, 1400, 920), "X PB500,0");
+	expect("sp lift", frame(42100, 0, 0), "PE");
+
+	expect("late land", two(43000, 1000, 1000, 1300, 1000), "");
+	expect("late 1", two(43010, 1000, 960, 1300, 960), "");
+	expect("late scroll", two(43020, 1000, 940, 1300, 940), "");
+	expect("late 2", two(43100, 1000, 920, 1300, 920), "S0,-20");
+	expect("late spread", two(43400, 900, 920, 1400, 920), "");
+	expect("late lift", frame(43500, 0, 0), "X");
+}
+
+/*
+ * Test that a finger that moves 4 mm next to a still finger scrolls, and
+ * that close fingers scroll after 150 ms.
+ */
+static void
+test_pinch_not(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	expect("still land", two(44000, 1000, 1000, 1300, 1000), "");
+	expect("still 1", two(44010, 1000, 1000, 1340, 1000), "");
+	expect("still 2", two(44020, 1000, 1000, 1380, 1000), "");
+	expect("still scroll", two(44030, 1000, 1000, 1420, 1000), "");
+	expect("still 3", two(44040, 1000, 1000, 1460, 1000), "S20,0");
+	expect("still lift", frame(44100, 0, 0), "X");
+
+	expect("slow land", two(45000, 1000, 1000, 1300, 1000), "");
+	expect("slow 1", two(45100, 1000, 1035, 1300, 1000), "");
+	expect("slow scroll", two(45200, 1000, 1040, 1300, 1000), "");
+	expect("slow 2", two(45210, 1000, 1060, 1300, 1020), "S0,20");
+	expect("slow lift", frame(45300, 0, 0), "X");
+}
+
+/* Test that two fingers scroll instead of pinching if pinch is off. */
+static void
+test_pinch_off(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	cfg.pinch = 0;
+	expect("off land", two(46000, 1000, 1000, 1300, 1000), "");
+	expect("off 1", two(46010, 980, 1000, 1340, 1000), "");
+	expect("off 2", two(46020, 960, 1000, 1380, 1000), "");
+	expect("off scroll", two(46030, 940, 1000, 1420, 1000), "");
+	expect("off 3", two(46040, 920, 1000, 1460, 1000), "S10,0");
+	expect("off lift", frame(46100, 0, 0), "X");
+
+	cfg.pinch = 1;
+	expect("on land", two(46200, 1000, 1000, 1300, 1000), "");
+	expect("on 1", two(46210, 980, 1000, 1340, 1000), "");
+	expect("on 2", two(46220, 960, 1000, 1380, 1000), "");
+	expect("on begin", two(46230, 940, 1000, 1420, 1000), "PB480,0");
+	expect("on lift", frame(46300, 0, 0), "PE");
+}
+
+/*
+ * Test that a pinch ends if one finger lifts or a third finger lands, and
+ * that one remaining finger moves the pointer.
+ */
+static void
+test_pinch_end(void)
+{
+
+	reset();
+	cfg.tap = 0;
+	expect("one land", two(47000, 1000, 1000, 1300, 1000), "");
+	expect("one 1", two(47010, 980, 1000, 1320, 1000), "");
+	expect("one 2", two(47020, 960, 1000, 1340, 1000), "");
+	expect("one begin", two(47030, 940, 1000, 1360, 1000), "PB420,0");
+	expect("one up", frame(47040, 0, 1, 0, 1, 940, 1000), "PE");
+	expect("one move", frame(47050, 0, 1, 0, 1, 950, 1000), "M10,0");
+	expect("one lift", frame(47100, 0, 0), "");
+
+	expect("three land", two(47200, 1000, 1000, 1300, 1000), "");
+	expect("three 1", two(47210, 980, 1000, 1320, 1000), "");
+	expect("three 2", two(47220, 960, 1000, 1340, 1000), "");
+	expect("three begin", two(47230, 940, 1000, 1360, 1000), "PB420,0");
+	expect("three third", frame(47240, 0, 3, 0, 1, 940, 1000, 1, 1, 1360,
+	    1000, 2, 1, 1150, 700), "PE");
+	expect("three lift", frame(47300, 0, 0), "");
+}
+
+/*
+ * Return the directions of the travel X, Y in mm as a mask.  This is the
+ * float code of xy_get_direction() in libinput.
+ */
+static int
+ref_direction(double x, double y)
+{
+	double r;
+	int d1, d2;
+
+	if (fabs(x) < 2.0 && fabs(y) < 2.0) {
+		if (x > 0.0 && y > 0.0)
+			return IMTG_DIR_S | IMTG_DIR_SE | IMTG_DIR_E;
+		if (x > 0.0 && y < 0.0)
+			return IMTG_DIR_N | IMTG_DIR_NE | IMTG_DIR_E;
+		if (x < 0.0 && y > 0.0)
+			return IMTG_DIR_S | IMTG_DIR_SW | IMTG_DIR_W;
+		if (x < 0.0 && y < 0.0)
+			return IMTG_DIR_N | IMTG_DIR_NW | IMTG_DIR_W;
+		if (x > 0.0)
+			return IMTG_DIR_NE | IMTG_DIR_E | IMTG_DIR_SE;
+		if (x < 0.0)
+			return IMTG_DIR_NW | IMTG_DIR_W | IMTG_DIR_SW;
+		if (y > 0.0)
+			return IMTG_DIR_SE | IMTG_DIR_S | IMTG_DIR_SW;
+		if (y < 0.0)
+			return IMTG_DIR_NE | IMTG_DIR_N | IMTG_DIR_NW;
+		return IMTG_DIR_UNDEFINED;
+	}
+	r = atan2(y, x);
+	r = fmod(r + 2.5 * M_PI, 2 * M_PI);
+	r *= 4 * M_1_PI;
+	d1 = (int)(r + 0.9) % 8;
+	d2 = (int)(r + 0.1) % 8;
+	return (1 << d1) | (1 << d2);
+}
+
+/*
+ * Test that imtg_direction() agrees with the float code of libinput on all
+ * travels up to 10 mm.  Travels within 0.01 degrees of a boundary between
+ * one and two directions are counted, but not checked.
+ */
+static void
+test_direction(void)
+{
+	double r, f;
+	int x, y, upmm = 30, near = 0, bad = 0;
+	char what[64];
+
+	for (x = -300; x <= 300; x++) {
+		for (y = -300; y <= 300; y++) {
+			if (imtg_direction(x, y, upmm) ==
+			    ref_direction((double)x / upmm, (double)y / upmm))
+				continue;
+			r = atan2(y, x) * 4 * M_1_PI;
+			f = r - floor(r);
+			if (fabs(f - 0.1) < 0.01 / 45 ||
+			    fabs(f - 0.9) < 0.01 / 45) {
+				near++;
+				continue;
+			}
+			if (bad++ < 5) {
+				snprintf(what, sizeof(what), "direction %d,%d",
+				    x, y);
+				expect(what, "differs", "agrees");
+			}
+		}
+	}
+	checks++;
+	if (bad != 0) {
+		failures++;
+		printf("FAIL direction: %d travels differ\n", bad);
+	}
+	printf("direction: %d travels differ at a boundary\n", near);
+}
+
+/* Test that neighbouring directions count as the same direction. */
+static void
+test_same_directions(void)
+{
+	char what[64];
+	int i, j, want;
+
+	for (i = 0; i < 8; i++) {
+		for (j = 0; j < 8; j++) {
+			want = (i - j + 8) % 8 <= 1 || (j - i + 8) % 8 <= 1;
+			snprintf(what, sizeof(what), "same %d %d", i, j);
+			expect(what, imtg_same_directions(1 << i, 1 << j) ?
+			    "same" : "other", want ? "same" : "other");
+		}
+	}
 }
 
 /* Test that palms are ignored until they lift. */
@@ -553,8 +824,11 @@ test_thumb(void)
 	expect("low scroll start", frame(11805, 0, 2, 0, 1, 1000, 1710, 1, 1,
 	    1300, 1710), "");
 	expect("low scroll 1", frame(11810, 0, 2, 0, 1, 1000, 1690, 1, 1, 1300,
-	    1690), "S0,-20");
-	expect("low scroll lift", frame(11850, 0, 0), "X B4 B0");
+	    1690), "");
+	expect("low scroll 2", frame(11815, 0, 2, 0, 1, 1000, 1670, 1, 1, 1300,
+	    1670), "S0,-20");
+	/* The fingers moved more than tap_move, so the lift does not tap. */
+	expect("low scroll lift", frame(11850, 0, 0), "X");
 }
 
 /* Test that touches which start while typing are ignored until they lift. */
@@ -746,6 +1020,14 @@ main(void)
 	test_scroll_diagonal();
 	test_scroll_switch();
 	test_scroll_lock_off();
+	test_pinch_spread();
+	test_pinch_pan();
+	test_pinch_after_scroll();
+	test_pinch_not();
+	test_pinch_off();
+	test_pinch_end();
+	test_direction();
+	test_same_directions();
 	test_palm();
 	test_thumb();
 	test_typing();

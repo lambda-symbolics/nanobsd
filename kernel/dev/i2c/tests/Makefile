@@ -11,7 +11,7 @@ WARNFLAGS=	-Wall -Wextra -Werror -Wshadow -Wmissing-prototypes \
 
 imt_gesture_test: imt_gesture_test.c ../imt_gesture.c ../imt_gesture.h
 	${CC} ${CFLAGS} ${WARNFLAGS} -I.. -o imt_gesture_test \
-	    imt_gesture_test.c ../imt_gesture.c
+	    imt_gesture_test.c ../imt_gesture.c -lm
 
 test: imt_gesture_test
 	./imt_gesture_test

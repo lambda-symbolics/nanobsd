@@ -604,6 +604,78 @@ wsmouse_precision_scroll_stop(device_t wsmousedev)
 out:	KERNEL_UNLOCK_ONE(NULL);
 }
 
+/*
+ * LispBSD: inject the N pinch events in EVENTS.  The events get the same
+ * time.  The events are dropped if nobody reads the device or the queue
+ * has no room for all of them.
+ */
+static void
+wsmouse_pinch_inject(device_t wsmousedev, struct wscons_event *events,
+    size_t n)
+{
+	struct wsmouse_softc *sc = device_private(wsmousedev);
+	struct wseventvar *evar;
+
+	lpsched_input_activity();
+
+	KERNEL_LOCK(1, NULL);
+	evar = sc->sc_base.me_evp;
+	if (evar != NULL && evar->q != NULL)
+		(void)wsevent_inject(evar, events, n);
+	KERNEL_UNLOCK_ONE(NULL);
+}
+
+/*
+ * Start a pinch of FINGERS fingers.  SX and SY are the span of the fingers.
+ * The pinch events are described in wsconsio.h.
+ */
+void
+wsmouse_pinch_begin(device_t wsmousedev, int fingers, int sx, int sy)
+{
+	struct wscons_event events[3];
+
+	events[0].type = WSCONS_EVENT_PINCH_SPAN_X;
+	events[0].value = sx;
+	events[1].type = WSCONS_EVENT_PINCH_SPAN_Y;
+	events[1].value = sy;
+	events[2].type = WSCONS_EVENT_PINCH_BEGIN;
+	events[2].value = fingers;
+	wsmouse_pinch_inject(wsmousedev, events, 3);
+}
+
+/*
+ * Continue a pinch.  DX and DY are the motion of the centre of the fingers.
+ * SX and SY are the span of the fingers.
+ */
+void
+wsmouse_pinch_update(device_t wsmousedev, int dx, int dy, int sx, int sy)
+{
+	struct wscons_event events[5];
+
+	events[0].type = WSCONS_EVENT_PINCH_DELTA_X;
+	events[0].value = dx;
+	events[1].type = WSCONS_EVENT_PINCH_DELTA_Y;
+	events[1].value = dy;
+	events[2].type = WSCONS_EVENT_PINCH_SPAN_X;
+	events[2].value = sx;
+	events[3].type = WSCONS_EVENT_PINCH_SPAN_Y;
+	events[3].value = sy;
+	events[4].type = WSCONS_EVENT_PINCH_UPDATE;
+	events[4].value = 0;
+	wsmouse_pinch_inject(wsmousedev, events, 5);
+}
+
+/* End a pinch. */
+void
+wsmouse_pinch_end(device_t wsmousedev)
+{
+	struct wscons_event event;
+
+	event.type = WSCONS_EVENT_PINCH_END;
+	event.value = 0;
+	wsmouse_pinch_inject(wsmousedev, &event, 1);
+}
+
 static void
 wsmouse_repeat(void *v)
 {

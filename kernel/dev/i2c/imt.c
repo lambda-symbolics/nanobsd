@@ -16,7 +16,8 @@
  *
  *	one finger	-> relative pointer motion (wsmouse_input)
  *	two fingers	-> scrolling, either as wheel clicks on the z/w axes
- *			   or as WSCONS_EVENT_[HV]SCROLL events
+ *			   or as WSCONS_EVENT_[HV]SCROLL events, or pinches
+ *			   as WSCONS_EVENT_PINCH_* events
  *	button/clickpad	-> button state, chosen by the finger count
  *	taps		-> left, right and middle clicks, tap and drag
  *
@@ -104,7 +105,6 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define IMT_THUMB_ZONE_DEFAULT	15	/* percent of the pad height */
 #define IMT_THUMB_MOVE_MM	5
 #define IMT_DWT_MS_DEFAULT	300
-#define IMT_SCROLL_START_MM	1	/* travel that starts a scroll */
 
 /* The width of the pad that is assumed if the descriptor gives no size. */
 #define IMT_DEFAULT_WIDTH_MM	100
@@ -154,6 +154,8 @@ struct imt_softc {
 	uint32_t		sc_prev_btn;
 	/* remainder of the division by motion_div */
 	int			sc_macc_x, sc_macc_y;
+	/* remainder of the division of pinch motion by motion_div */
+	int			sc_pacc_x, sc_pacc_y;
 	/* sub-click scroll remainder, so slow drags still scroll */
 	int			sc_acc_x, sc_acc_y;
 	/* remainder of the smooth scroll conversion */
@@ -222,6 +224,7 @@ int imt_scroll_invert = 0;
 int imt_scroll_mode = 1;		/* 0 wheel clicks, 1 smooth */
 int imt_smooth_speed = 100;		/* percent */
 int imt_scroll_lock = 1;
+int imt_pinch = 1;
 int imt_tap = 1;
 int imt_drag = 1;
 int imt_tap_ms = IMT_TAP_MS_DEFAULT;
@@ -530,6 +533,10 @@ imt_sysctl_setup(void)
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "scroll_lock",
 	    SYSCTL_DESCR("1 = lock a scroll to one axis, as libinput does"),
 	    NULL, 0, &imt_scroll_lock, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
+	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "pinch",
+	    SYSCTL_DESCR("1 = two fingers that move apart or together pinch"),
+	    NULL, 0, &imt_pinch, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&imt_sysctllog, 0, &node, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READWRITE, CTLTYPE_INT, "tap",
 	    SYSCTL_DESCR("1 = tap to click"),
@@ -1126,8 +1133,8 @@ imt_config(const struct imt_softc *sc, struct imtg_config *cfg)
 	cfg->dwt_ms = imt_dwt_ms;
 	cfg->clickfinger = imt_clickfinger != 0;
 	cfg->jump_limit = IMT_JUMP_LIMIT;
-	cfg->scroll_start = IMT_SCROLL_START_MM * sc->sc_upmm;
 	cfg->scroll_lock = imt_scroll_lock != 0;
+	cfg->pinch = imt_pinch != 0;
 	cfg->upmm = sc->sc_upmm;
 
 	/* A thumb_y of 0 switches the bottom zone off. */
@@ -1240,6 +1247,26 @@ imt_scroll_stop(struct imt_softc *sc)
 }
 
 /*
+ * Divide the motion *DXP, *DYP in pad units by motion_div.  The remainders
+ * are kept in *ACCXP and *ACCYP.  Without them, a slow finger that moves
+ * less than motion_div units per frame does not move at all.
+ */
+static void
+imt_motion_scale(int *accxp, int *accyp, int *dxp, int *dyp)
+{
+	int div = imt_motion_div;
+
+	if (div <= 1)
+		return;
+	*accxp += *dxp;
+	*accyp += *dyp;
+	*dxp = *accxp / div;
+	*dyp = *accyp / div;
+	*accxp -= *dxp * div;
+	*accyp -= *dyp * div;
+}
+
+/*
  * Turn the actions in OUT into wsmouse calls.  The caller must not hold
  * sc_glock.
  */
@@ -1256,21 +1283,10 @@ imt_apply(struct imt_softc *sc, const struct imtg_out *out)
 		case IMTG_ACT_MOTION:
 			dx = a->dx;
 			dy = a->dy;
-			if (imt_motion_div > 1) {
-				/*
-				 * Keep the remainder.  Without it, a slow
-				 * finger that moves less than motion_div
-				 * units per frame does not move the pointer.
-				 */
-				sc->sc_macc_x += dx;
-				sc->sc_macc_y += dy;
-				dx = sc->sc_macc_x / imt_motion_div;
-				dy = sc->sc_macc_y / imt_motion_div;
-				sc->sc_macc_x -= dx * imt_motion_div;
-				sc->sc_macc_y -= dy * imt_motion_div;
-				if (dx == 0 && dy == 0)
-					break;
-			}
+			imt_motion_scale(&sc->sc_macc_x, &sc->sc_macc_y, &dx,
+			    &dy);
+			if (dx == 0 && dy == 0)
+				break;
 			/*
 			 * The Y axis of wsmouse grows upward.  The Y axis of
 			 * the pad grows downward.
@@ -1289,6 +1305,27 @@ imt_apply(struct imt_softc *sc, const struct imtg_out *out)
 			break;
 		case IMTG_ACT_SCROLL_STOP:
 			imt_scroll_stop(sc);
+			break;
+		case IMTG_ACT_PINCH_BEGIN:
+			if (imt_debug)
+				printf("imt: pinch begin %d,%d\n", a->sx, a->sy);
+			sc->sc_pacc_x = sc->sc_pacc_y = 0;
+			wsmouse_pinch_begin(sc->sc_wsmousedev, 2, a->sx,
+			    -a->sy);
+			break;
+		case IMTG_ACT_PINCH:
+			/* The pinch motion has the units of pointer motion. */
+			dx = a->dx;
+			dy = a->dy;
+			imt_motion_scale(&sc->sc_pacc_x, &sc->sc_pacc_y, &dx,
+			    &dy);
+			wsmouse_pinch_update(sc->sc_wsmousedev, dx, -dy, a->sx,
+			    -a->sy);
+			break;
+		case IMTG_ACT_PINCH_END:
+			if (imt_debug)
+				printf("imt: pinch end\n");
+			wsmouse_pinch_end(sc->sc_wsmousedev);
 			break;
 		default:
 			break;
@@ -1503,6 +1540,7 @@ imt_enable(void *v)
 	sc->sc_frame_n = 0;
 	sc->sc_frame_expect = 0;
 	sc->sc_macc_x = sc->sc_macc_y = 0;
+	sc->sc_pacc_x = sc->sc_pacc_y = 0;
 	sc->sc_acc_x = sc->sc_acc_y = 0;
 	sc->sc_sacc_x = sc->sc_sacc_y = 0;
 	sc->sc_smooth_sent = false;

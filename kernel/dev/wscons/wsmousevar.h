@@ -76,3 +76,6 @@ void	wsmouse_input(device_t, u_int, int, int, int, int, u_int);
 #define WSMOUSE_DEFAULT_SCROLL_DIST	(12)
 void	wsmouse_precision_scroll(device_t, int, int);
 void	wsmouse_precision_scroll_stop(device_t);
+void	wsmouse_pinch_begin(device_t, int, int, int);
+void	wsmouse_pinch_update(device_t, int, int, int, int);
+void	wsmouse_pinch_end(device_t);
