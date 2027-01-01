@@ -21,6 +21,9 @@ struct audio_softc {
 	void *hw_hdl;
 	bool sc_pbusy, sc_rbusy, sc_exlock, sc_suspending, sc_dying;
 	int sc_popens;
+	bool sc_idle_stopped;
+	int (*sc_idle_wake)(void *);
+	void *sc_idle_arg;
 };
 typedef struct audio_softc *device_t;
 typedef int pmf_qual_t;
@@ -35,7 +38,8 @@ static struct audio_softc *last_irq;
 	if (last_irq) { audio_pintr(last_irq); last_irq = NULL; } \
 } while (0)
 #define mutex_exit(lock) ((void)0)
-#define audio_idle_wake(sc) ((void)0)
+static int audio_idle_wake(struct audio_softc *);
+static int wake(void *arg) { return *(int *)arg; }
 #define audio_exlock_mutex_enter(sc) ((sc)->sc_exlock = true, 0)
 #define audio_exlock_mutex_exit(sc) ((sc)->sc_exlock = false)
 #define audio_mixer_capture(sc) ((void)0)
@@ -106,7 +110,16 @@ exercise(bool active)
 	assert(running == active);
 	if (!active) { /* First ordinary write after an idle resume. */
 		sc.sc_exlock = true;
-		audio_pmixer_start(&sc, false);
+		int result = 1;
+		sc.sc_idle_stopped = true;
+		sc.sc_idle_arg = &result;
+		sc.sc_idle_wake = wake;
+		assert(audio_pmixer_start(&sc, false) == result);
+		assert(!running && sc.sc_idle_stopped && !sc.sc_pbusy);
+		assert(m.hwbuf.used == 0 && m.mixseq == before);
+		result = 0;
+		assert(audio_pmixer_start(&sc, false) == 0);
+		assert(!sc.sc_idle_stopped && running);
 	}
 	int prime = m.hwbuf.used;
 	assert(m.hwbuf.marker[0] == before + 1);
