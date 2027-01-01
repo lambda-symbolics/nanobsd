@@ -65,7 +65,7 @@ int nvme_apst_default = 1;
 #define NVME_APST_SECONDARY_MS		2000
 #define NVME_APST_SECONDARY_TOL_US	100000
 
-static int	nvme_apst(struct nvme_softc *, bool);
+static int	nvme_apst(struct nvme_softc *, bool, bool);
 static void	nvme_apst_sysctl_init(struct nvme_softc *);
 
 static int	nvme_print(void *, const char *);
@@ -486,7 +486,7 @@ nvme_attach(struct nvme_softc *sc)
 		nvme_write4(sc, NVME_INTMC, 1);
 
 	sc->sc_apst = nvme_apst_default;
-	(void)nvme_apst(sc, true);
+	(void)nvme_apst(sc, sc->sc_apst, true);
 	nvme_apst_sysctl_init(sc);
 
 	/* probe subdevices */
@@ -654,7 +654,7 @@ nvme_resume(struct nvme_softc *sc)
 		nvme_write4(sc, NVME_INTMC, 1);
 
 	/* a controller reset clears APST: set it again */
-	(void)nvme_apst(sc, false);
+	(void)nvme_apst(sc, sc->sc_apst, false);
 
 	return 0;
 
@@ -2298,7 +2298,7 @@ nvmeioctl(dev_t dev, u_long cmd, void *data, int flag, struct lwp *l)
 /*
  * LISPBSD: APST.  Build the transition table from the power state
  * descriptors and hand it to the controller with Set Features 0x0c; with
- * sc_apst clear, send an empty table with APST disabled.  VERBOSE prints
+ * enable clear, send an empty table with APST disabled.  VERBOSE prints
  * the power states and the table (at attach).
  */
 /* append to a buffer that never overflows: P stays below E */
@@ -2309,7 +2309,7 @@ nvmeioctl(dev_t dev, u_long cmd, void *data, int flag, struct lwp *l)
 } while (/*CONSTCOND*/0)
 
 static int
-nvme_apst(struct nvme_softc *sc, bool verbose)
+nvme_apst(struct nvme_softc *sc, bool enable, bool verbose)
 {
 	struct nvm_identify_controller *id = &sc->sc_identify;
 	struct nvm_identify_psd *psd;
@@ -2320,7 +2320,6 @@ nvme_apst(struct nvme_softc *sc, bool verbose)
 	u_int last = UINT_MAX, from = 0;
 	char buf[256], *p, *e;
 	int state, rv, npss;
-	bool enable;
 
 	if ((id->apsta & NVME_ID_CTRLR_APSTA_PRESENT) == 0) {
 		if (verbose)
@@ -2355,7 +2354,6 @@ nvme_apst(struct nvme_softc *sc, bool verbose)
 	table = NVME_DMA_KVA(mem);
 	memset(table, 0, PAGE_SIZE);
 
-	enable = sc->sc_apst != 0;
 	target = 0;
 	if (enable) {
 		/* from the lowest power state up, as Linux does */
@@ -2452,8 +2450,10 @@ nvme_apst_sysctl(SYSCTLFN_ARGS)
 		return error;
 	if (val != 0 && val != 1)
 		return EINVAL;
-	sc->sc_apst = val;
-	error = nvme_apst(sc, true);
+	/* Only remember a new policy for resume after Set Features succeeds. */
+	error = nvme_apst(sc, val, true);
+	if (error == 0)
+		sc->sc_apst = val;
 	return (error == EBUSY || error == ENOMEM) ? error : (error ? EIO : 0);
 }
 
