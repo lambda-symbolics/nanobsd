@@ -1063,10 +1063,14 @@ sched_changepri(struct lwp *l, pri_t pri)
 	spc = &ci->ci_schedstate;
 
 	if (l->l_stat == LSRUN) {
+		/* sched_dequeue clears a pending idle-loop handoff. */
+		const bool migrating = spc->spc_migrating == l;
 		KASSERT(lwp_locked(l, spc->spc_mutex));
 		sched_dequeue(l);
 		l->l_priority = pri;
 		sched_enqueue(l);
+		if (migrating)
+			spc->spc_migrating = l;
 		sched_resched_lwp(l, false);
 	} else if (l->l_stat == LSONPROC && l->l_class != SCHED_OTHER) {
 		/* On priority drop, only evict realtime LWPs. */
@@ -1095,11 +1099,14 @@ sched_lendpri(struct lwp *l, pri_t pri)
 	spc = &ci->ci_schedstate;
 
 	if (l->l_stat == LSRUN) {
+		const bool migrating = spc->spc_migrating == l;
 		KASSERT(lwp_locked(l, spc->spc_mutex));
 		sched_dequeue(l);
 		l->l_inheritedprio = pri;
 		l->l_auxprio = MAX(l->l_inheritedprio, l->l_protectprio);
 		sched_enqueue(l);
+		if (migrating)
+			spc->spc_migrating = l;
 		sched_resched_lwp(l, false);
 	} else if (l->l_stat == LSONPROC && l->l_class != SCHED_OTHER) {
 		/* On priority drop, only evict realtime LWPs. */
