@@ -1150,7 +1150,7 @@ sched_idle(void)
 		do {
 			/* Don't hit the locks unless needed. */
 			tspc = &inner->ci_schedstate;
-			if (ci == inner || ci == mci ||
+			if (ci == inner || inner == mci ||
 			    spc->spc_psid != tspc->spc_psid ||
 			    atomic_load_relaxed(&tspc->spc_mcount) <
 			    lpsched_min_catch(ci, inner)) {
