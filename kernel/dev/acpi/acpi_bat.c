@@ -586,7 +586,8 @@ acpibat_get_status(device_t dv)
 	ACPI_HANDLE hdl = sc->sc_node->ad_handle;
 	ACPI_OBJECT *elm, *obj;
 	ACPI_STATUS rv = AE_OK;
-	int i, rate, state;
+	int i, state;
+	bool charging;
 	uint64_t val;
 
 	obj = acpibat_get_object(hdl, "_BST", ACPIBAT_BST_COUNT);
@@ -604,56 +605,57 @@ acpibat_get_status(device_t dv)
 	}
 
 	state = elm[ACPIBAT_BST_STATE].Integer.Value;
-	if ((state & ACPIBAT_ST_CHARGING) != 0) {
-		/* XXX rate can be invalid */
-		rate = elm[ACPIBAT_BST_RATE].Integer.Value;
-		sc->sc_sensor[ACPIBAT_CHARGERATE].state = ENVSYS_SVALID;
-		sc->sc_sensor[ACPIBAT_CHARGERATE].value_cur = rate * 1000;
-		sc->sc_sensor[ACPIBAT_DISCHARGERATE].state = ENVSYS_SINVALID;
-		sc->sc_sensor[ACPIBAT_CHARGING].state = ENVSYS_SVALID;
-		sc->sc_sensor[ACPIBAT_CHARGING].value_cur = 1;
-	} else if ((state & ACPIBAT_ST_DISCHARGING) != 0) {
-		rate = elm[ACPIBAT_BST_RATE].Integer.Value;
-		sc->sc_sensor[ACPIBAT_DISCHARGERATE].state = ENVSYS_SVALID;
-		sc->sc_sensor[ACPIBAT_DISCHARGERATE].value_cur = rate * 1000;
-		sc->sc_sensor[ACPIBAT_CHARGERATE].state = ENVSYS_SINVALID;
-		sc->sc_sensor[ACPIBAT_CHARGING].state = ENVSYS_SVALID;
-		sc->sc_sensor[ACPIBAT_CHARGING].value_cur = 0;
-	} else {
-		sc->sc_sensor[ACPIBAT_CHARGING].state = ENVSYS_SVALID;
-		sc->sc_sensor[ACPIBAT_CHARGING].value_cur = 0;
-		sc->sc_sensor[ACPIBAT_CHARGERATE].state = ENVSYS_SINVALID;
-		sc->sc_sensor[ACPIBAT_DISCHARGERATE].state = ENVSYS_SINVALID;
+	charging = (state & ACPIBAT_ST_CHARGING) != 0;
+	sc->sc_sensor[ACPIBAT_CHARGING].state = ENVSYS_SVALID;
+	sc->sc_sensor[ACPIBAT_CHARGING].value_cur = charging;
+	sc->sc_sensor[ACPIBAT_CHARGERATE].state = ENVSYS_SINVALID;
+	sc->sc_sensor[ACPIBAT_DISCHARGERATE].state = ENVSYS_SINVALID;
+	val = elm[ACPIBAT_BST_RATE].Integer.Value;
+	if ((charging || (state & ACPIBAT_ST_DISCHARGING) != 0) &&
+	    val <= INT32_MAX / 1000) {
+		i = charging ? ACPIBAT_CHARGERATE : ACPIBAT_DISCHARGERATE;
+		sc->sc_sensor[i].state = ENVSYS_SVALID;
+		sc->sc_sensor[i].value_cur = val * 1000;
 	}
 
 	/* Remaining capacity. */
 	val = elm[ACPIBAT_BST_CAPACITY].Integer.Value;
-	sc->sc_sensor[ACPIBAT_CAPACITY].value_cur = val * 1000;
-	sc->sc_sensor[ACPIBAT_CAPACITY].state = ACPIBAT_VAL_ISVALID(val);
+	/* Unknown (0xffffffff) would wrap to -1000 and trip both limits. */
+	if (val > INT32_MAX / 1000) {
+		sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SINVALID;
+		sc->sc_sensor[ACPIBAT_CHARGE_STATE].state = ENVSYS_SINVALID;
+	} else {
+		const int32_t capacity = val * 1000;
+
+		sc->sc_sensor[ACPIBAT_CAPACITY].value_cur = capacity;
+		sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SVALID;
+		sc->sc_sensor[ACPIBAT_CHARGE_STATE].state = ENVSYS_SVALID;
+		if (capacity < sc->sc_lcapacity) {
+			sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SCRITUNDER;
+			sc->sc_sensor[ACPIBAT_CHARGE_STATE].value_cur =
+			    ENVSYS_BATTERY_CAPACITY_LOW;
+		} else if (capacity < sc->sc_wcapacity) {
+			sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SWARNUNDER;
+			sc->sc_sensor[ACPIBAT_CHARGE_STATE].value_cur =
+			    ENVSYS_BATTERY_CAPACITY_WARNING;
+		} else {
+			sc->sc_sensor[ACPIBAT_CHARGE_STATE].value_cur =
+			    ENVSYS_BATTERY_CAPACITY_NORMAL;
+		}
+	}
 
 	/* Battery voltage. */
 	val = elm[ACPIBAT_BST_VOLTAGE].Integer.Value;
-	sc->sc_sensor[ACPIBAT_VOLTAGE].value_cur = val * 1000;
-	sc->sc_sensor[ACPIBAT_VOLTAGE].state = ACPIBAT_VAL_ISVALID(val);
-
-	sc->sc_sensor[ACPIBAT_CHARGE_STATE].state = ENVSYS_SVALID;
-	sc->sc_sensor[ACPIBAT_CHARGE_STATE].value_cur =
-	    ENVSYS_BATTERY_CAPACITY_NORMAL;
-
-	if (sc->sc_sensor[ACPIBAT_CAPACITY].value_cur < sc->sc_wcapacity) {
-		sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SWARNUNDER;
-		sc->sc_sensor[ACPIBAT_CHARGE_STATE].value_cur =
-		    ENVSYS_BATTERY_CAPACITY_WARNING;
-	}
-
-	if (sc->sc_sensor[ACPIBAT_CAPACITY].value_cur < sc->sc_lcapacity) {
-		sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SCRITUNDER;
-		sc->sc_sensor[ACPIBAT_CHARGE_STATE].value_cur =
-		    ENVSYS_BATTERY_CAPACITY_LOW;
-	}
+	if (val <= INT32_MAX / 1000) {
+		sc->sc_sensor[ACPIBAT_VOLTAGE].value_cur = val * 1000;
+		sc->sc_sensor[ACPIBAT_VOLTAGE].state = ENVSYS_SVALID;
+	} else
+		sc->sc_sensor[ACPIBAT_VOLTAGE].state = ENVSYS_SINVALID;
 
 	if ((state & ACPIBAT_ST_CRITICAL) != 0) {
-		sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SCRITICAL;
+		if (sc->sc_sensor[ACPIBAT_CAPACITY].state != ENVSYS_SINVALID)
+			sc->sc_sensor[ACPIBAT_CAPACITY].state = ENVSYS_SCRITICAL;
+		sc->sc_sensor[ACPIBAT_CHARGE_STATE].state = ENVSYS_SVALID;
 		sc->sc_sensor[ACPIBAT_CHARGE_STATE].value_cur =
 		    ENVSYS_BATTERY_CAPACITY_CRITICAL;
 	}
