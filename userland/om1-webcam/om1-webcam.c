@@ -194,10 +194,17 @@ ptp(uint16_t opcode, int nparams, const uint32_t *params,
 				memcpy(rdata, buf + 12, c); *rlen = c;
 			}
 			while (remaining > 0) {
-				rc = libusb_bulk_transfer(dev, EP_IN, buf, sizeof(buf), &n, TIMEOUT_MS);
+				/* Read payload directly when a full USB transfer fits.
+				 * Keep the same request size at the end of the frame. */
+				unsigned char *dst = buf;
+				if (rdata && rmax - *rlen >= (int)sizeof(buf))
+					dst = rdata + *rlen;
+				rc = libusb_bulk_transfer(dev, EP_IN, dst, sizeof(buf), &n, TIMEOUT_MS);
 				if (rc < 0 || n == 0 || (uint32_t)n > remaining)
 					return -1;
-				if (rdata != NULL && *rlen < rmax) {
+				if (dst != buf) {
+					*rlen += n;
+				} else if (rdata != NULL && *rlen < rmax) {
 					int c = n < rmax - *rlen ? n : rmax - *rlen;
 					memcpy(rdata + *rlen, buf, c); *rlen += c;
 				}
@@ -245,14 +252,13 @@ static int
 camera_init(const struct lvsize *lv)
 {
 	uint32_t one = 1, handles[3] = { 0xffffffff, 0, 0xffffffff };
-	unsigned char info[4096]; int n;
 
 	ptp(OC_CloseSession, 0, NULL, NULL, 0, NULL, 0, NULL);
 	usleep(100000);
 	if (ptp(OC_OpenSession, 1, &one, NULL, 0, NULL, 0, NULL) < 0) return -1;
-	ptp(OC_GetDeviceInfo, 0, NULL, NULL, 0, info, sizeof(info), &n);
-	ptp(OC_GetStorageIDs, 0, NULL, NULL, 0, info, sizeof(info), &n);
-	ptp(OC_GetObjectHandles, 3, handles, NULL, 0, info, sizeof(info), &n);
+	ptp(OC_GetDeviceInfo, 0, NULL, NULL, 0, NULL, 0, NULL);
+	ptp(OC_GetStorageIDs, 0, NULL, NULL, 0, NULL, 0, NULL);
+	ptp(OC_GetObjectHandles, 3, handles, NULL, 0, NULL, 0, NULL);
 	if (set_u16(0xD052, 1) < 0) return -1;		/* PC control mode */
 	usleep(1000000);
 	send_props(OC_SetProperties, props_9489, sizeof(props_9489) / 2);
@@ -260,7 +266,7 @@ camera_init(const struct lvsize *lv)
 	send_props(OC_SetProperties2, props_948b, sizeof(props_948b) / 2);
 	usleep(200000);
 	set_u16(0xD078, 2);
-	ptp(OC_ChangedProps, 0, NULL, NULL, 0, info, sizeof(info), &n);
+	ptp(OC_ChangedProps, 0, NULL, NULL, 0, NULL, 0, NULL);
 	if (set_u32(0xD06D, lv->code) < 0) return -1;	/* live view on */
 	usleep(1000000);
 	if (verbose) warnx("camera initialised, live view %s", lv->name);
