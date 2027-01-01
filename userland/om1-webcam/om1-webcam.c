@@ -145,14 +145,14 @@ get16(const unsigned char *p) { return p[0] | p[1] << 8; }
 
 /*
  * One PTP transaction: command (+ data out), then data in (optional) and
- * the response.  Returns the response code or -1; *outlen gets the data.
+ * the response.  Returns the response code or -1; *rlen gets bytes copied.
  */
 static int
 ptp(uint16_t opcode, int nparams, const uint32_t *params,
     const unsigned char *sdata, int slen, unsigned char *rdata, int rmax, int *rlen)
 {
 	unsigned char pkt[64 + 1024], buf[64 * 1024];
-	int len, n, rc, got = 0, attempts;
+	int len, n, rc, attempts, oversized = 0;
 
 	tid++;
 	len = 12 + nparams * 4;
@@ -161,6 +161,7 @@ ptp(uint16_t opcode, int nparams, const uint32_t *params,
 		put32(pkt + 12 + n * 4, params[n]);
 	rc = libusb_bulk_transfer(dev, EP_OUT, pkt, len, &n, TIMEOUT_MS);
 	if (rc < 0) { warnx("command 0x%04x: %s", opcode, libusb_strerror(rc)); return -1; }
+	if (n != len) return -1;
 	if (sdata != NULL) {
 		unsigned char *d = malloc(12 + slen);
 		if (d == NULL) err(1, "malloc");
@@ -169,27 +170,33 @@ ptp(uint16_t opcode, int nparams, const uint32_t *params,
 		rc = libusb_bulk_transfer(dev, EP_OUT, d, 12 + slen, &n, TIMEOUT_MS);
 		free(d);
 		if (rc < 0) { warnx("data 0x%04x: %s", opcode, libusb_strerror(rc)); return -1; }
+		if (n != 12 + slen) return -1;
 	}
 	if (rlen != NULL)
 		*rlen = 0;
 	for (attempts = 0; attempts < 10; attempts++) {
 		rc = libusb_bulk_transfer(dev, EP_IN, buf, sizeof(buf), &n, TIMEOUT_MS);
-		if (rc == LIBUSB_ERROR_TIMEOUT) { if (got) continue; warnx("0x%04x: timeout", opcode); return -1; }
 		if (rc < 0) { warnx("read 0x%04x: %s", opcode, libusb_strerror(rc)); return -1; }
 		if (n < 12)
 			continue;
 		uint32_t plen = get32(buf);
 		uint16_t type = get16(buf + 4);
 		if (type == PTP_DATA) {
-			got = 1;
-			int body = n - 12, remaining = (int)plen - n;
+			if (plen < (uint32_t)n)
+				return -1;
+			uint32_t remaining = plen - n;
+			int body = n - 12;
+			/* Drain oversized images through the response to keep sync. */
+			if (opcode == OC_GetLiveView && plen - 12 > (uint32_t)rmax)
+				oversized = 1;
 			if (rdata != NULL && body > 0) {
 				int c = body < rmax ? body : rmax;
 				memcpy(rdata, buf + 12, c); *rlen = c;
 			}
 			while (remaining > 0) {
 				rc = libusb_bulk_transfer(dev, EP_IN, buf, sizeof(buf), &n, TIMEOUT_MS);
-				if (rc < 0) break;
+				if (rc < 0 || n == 0 || (uint32_t)n > remaining)
+					return -1;
 				if (rdata != NULL && *rlen < rmax) {
 					int c = n < rmax - *rlen ? n : rmax - *rlen;
 					memcpy(rdata + *rlen, buf, c); *rlen += c;
@@ -197,7 +204,7 @@ ptp(uint16_t opcode, int nparams, const uint32_t *params,
 				remaining -= n;
 			}
 		} else if (type == PTP_RESP) {
-			return get16(buf + 6);
+			return oversized ? -1 : get16(buf + 6);
 		}
 	}
 	warnx("0x%04x: no response", opcode);
@@ -343,7 +350,7 @@ main(int argc, char **argv)
 		}
 		if (!lvon) { camera_liveview(1, lv); lvon = 1; if (verbose) warnx("reader: live view on"); }
 		rc = ptp(OC_GetLiveView, 1, &p1, NULL, 0, frame, vf.maxsize, &n);
-		if (rc < 0) { if (!running) break; usleep(50000); continue; }
+		if (rc != 0x2001) { if (!running) break; usleep(50000); continue; }
 		if (n > 1024 && frame[0] == 0xff && frame[1] == 0xd8) {
 			if (write(fd, frame, n) < 0) dropped++; else frames++;
 			if (verbose && frames % 200 == 0) warnx("%u frames", frames);
