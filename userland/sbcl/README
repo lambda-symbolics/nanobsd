@@ -6,3 +6,10 @@ build.sh     Build SBCL.  The log is written to /var/tmp/sbcl-build.log.
 verify.sh    Count the idle wakeups of blocked threads, then run the thread
              tests of SBCL.  See ../futextest.
 install.sh   Install the build under /usr/local.
+
+sigterm-main-thread.patch
+             SIGTERM runs EXIT in the main thread.  Without the patch, NetBSD
+             can deliver SIGTERM to the finalizer thread, and EXIT then only
+             ends that thread, so the process keeps running until SIGKILL.
+             Apply it in /root/common-lisp/sbcl before build.sh.  Saved Lisp
+             images, such as the cclsh image, must be built again.

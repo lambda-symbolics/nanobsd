@@ -1,0 +1,20 @@
+--- a/src/code/target-signal.lisp	2027-01-01 08:28:01.613547474 +0100
++++ b/src/code/target-signal.lisp	2027-01-01 08:28:01.767637703 +0100
+@@ -167,6 +167,17 @@
+ 
+ (defun sigterm-handler (signal info context)
+   (declare (ignore signal info context))
++  ;; The kernel can deliver a signal for the process to any thread that
++  ;; does not block the signal.  NetBSD often picks a system thread, such
++  ;; as the finalizer thread, and EXIT in a system thread only ends that
++  ;; thread.  So EXIT runs in the main thread, as SIGINT-HANDLER runs the
++  ;; break in the foreground thread.
++  #+sb-thread
++  (let ((main (sb-thread:main-thread)))
++    (if (eq main sb-thread:*current-thread*)
++        (exit)
++        (sb-thread:interrupt-thread main #'exit)))
++  #-sb-thread
+   (exit))
+ 
+ #-sb-safepoint
