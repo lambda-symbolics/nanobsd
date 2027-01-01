@@ -699,9 +699,8 @@ lapic_oneshot(uint32_t nticks)
 		count = 1;
 	if (count > 0xffffffffULL)
 		count = 0xffffffffULL;
-	/* One-shot mode (TMM=00), unmasked, normal vector. */
+	/* Mode changes preserve the DIV1 divisor set by lapic_reset(). */
 	lapic_writereg(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR);
-	lapic_writereg(LAPIC_DCR_TIMER, LAPIC_DCRT_DIV1);
 	lapic_writereg(LAPIC_ICR_TIMER, (uint32_t)count);
 	return true;
 }
@@ -733,7 +732,6 @@ lapic_oneshot_done(uint32_t nticks, int *pendingp)
 	 */
 	lapic_writereg(LAPIC_LVT_TIMER,
 	    LAPIC_LVT_TMM_PERIODIC | LAPIC_TIMER_VECTOR);
-	lapic_writereg(LAPIC_DCR_TIMER, LAPIC_DCRT_DIV1);
 	if (tsc_hz != 0 && idx < MAXCPUS) {
 		uint64_t t0 = cpu_counter();
 
