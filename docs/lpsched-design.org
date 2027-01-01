@@ -39,10 +39,11 @@ intervals.
 Changes toward higher performance take effect immediately. In the other
 direction, the minimum delay is 500 ms.
 
-On AC we check EPP and both power limits every 30 s. If no foreground
-PID is set, we wait in =kevent= until the next check. We wake earlier
-on writes to =/var/run/lpsched.ac=, socket input or a termination signal.
-If we cannot watch the adapter file, we poll for changes.
+On AC we use the performance profile without sampling CPU load or input.
+We check EPP and both power limits every 30 s. Between checks we wait in
+=kevent= for adapter writes, focus and input messages, the exit of the
+foreground process or a termination signal. We poll if we cannot watch
+the adapter file or the foreground process.
 
 On battery we poll every 500 ms in =powersave= and every 250 ms in other
 profiles unless Mahogany has registered for input notifications. With

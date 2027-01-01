@@ -15,11 +15,13 @@ cc -O2 -Wall -Werror -o notify -x c - <<'EOF'
 #include <sys/un.h>
 #include <stdio.h>
 #include <unistd.h>
-int main(void) {
+int main(int argc, char **argv) {
 	struct sockaddr_un addr = { .sun_family = AF_LOCAL, .sun_path = "./lpsched.sock" };
 	int fd = socket(AF_LOCAL, SOCK_DGRAM, 0);
 	char buf[32];
-	int len = snprintf(buf, sizeof(buf), "input %d", getppid());
+	int len = argc > 1 ? snprintf(buf, sizeof(buf), "fgpid %s", argv[1]) :
+	    snprintf(buf, sizeof(buf), "input %d", getppid());
+	if (len < 0 || (size_t)len >= sizeof(buf)) return 1;
 	return sendto(fd, buf, len, 0, (struct sockaddr *)&addr, sizeof(addr)) != len;
 }
 EOF
@@ -49,6 +51,17 @@ if timeout 2 ./test -d 2>duplicate; then exit 1; fi
 [ "$(cat daemon.pid)" = "$pid" ]
 ./notify
 await 'input from compositor'
+sleep 5 &
+fg=$!
+./notify "$fg"
+await "machdep.lpsched.fgpid=$fg"
+./notify "$$"
+await "machdep.lpsched.fgpid=$$"
+./notify "$fg"
+await "machdep.lpsched.fgpid=$fg" 2
+kill "$fg"
+wait "$fg" 2>/dev/null || :
+await 'machdep.lpsched.fgpid=0' 2
 stop
 [ "$(awk '{print $1}' lpsched.input)" = "$$" ]
 start
