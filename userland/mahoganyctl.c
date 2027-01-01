@@ -7,11 +7,27 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+static int
+send_all(int fd, const char *s)
+{
+	size_t left = strlen(s);
+	while (left != 0) {
+		ssize_t n = write(fd, s, left);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			return -1;
+		s += n;
+		left -= (size_t)n;
+	}
+	return 0;
+}
 int main(int argc, char **argv) {
 	struct sockaddr_un sun = { .sun_family = AF_UNIX };
 	const char *path = getenv("MAHOGANY_SOCKET");
@@ -29,19 +45,34 @@ int main(int argc, char **argv) {
 		fprintf(stderr, "mahoganyctl: cannot connect to %s\n", path); return 1;
 	}
 	struct timeval tv = { .tv_sec = 15 };
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) < 0 ||
+	    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv) < 0)
+		return 1;
 	for (int i = 1; i < argc; i++) {
-		if (i > 1) write(fd, " ", 1);
-		write(fd, argv[i], strlen(argv[i]));
+		if ((i > 1 && send_all(fd, " ") < 0) || send_all(fd, argv[i]) < 0)
+			return 1;
 	}
-	write(fd, "\n", 1);
-	shutdown(fd, SHUT_WR);
-	ssize_t n;
-	int err = 0;
-	while ((n = read(fd, buf, sizeof buf)) > 0) {
-		if (n >= 6 && !strncmp(buf, "ERROR:", 6)) err = 1;
+	if (send_all(fd, "\n") < 0 || shutdown(fd, SHUT_WR) < 0)
+		return 1;
+
+	/* The error prefix can span reads. A timeout is not a reply. */
+	char prefix[6];
+	size_t used = 0;
+	for (;;) {
+		ssize_t n = read(fd, buf, sizeof buf);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0)
+			return 1;
+		if (!n)
+			break;
+		size_t take = sizeof prefix - used;
+		if (take > (size_t)n)
+			take = (size_t)n;
+		memcpy(prefix + used, buf, take);
+		used += take;
 		fwrite(buf, 1, n, stdout);
 	}
 	close(fd);
-	return err;
+	return !used || (used == sizeof prefix && !memcmp(prefix, "ERROR:", used));
 }
