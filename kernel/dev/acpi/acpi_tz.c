@@ -132,8 +132,6 @@ static void		acpitz_init_envsys(device_t);
 static void		acpitz_get_limits(struct sysmon_envsys *,
 					  envsys_data_t *,
 					  sysmon_envsys_lim_t *, uint32_t *);
-static int		acpitz_get_fanspeed(device_t, uint32_t *,
-					    uint32_t *, uint32_t *);
 #ifdef notyet
 static ACPI_STATUS	acpitz_set_fanspeed(device_t, uint32_t);
 #endif
@@ -168,7 +166,6 @@ acpitz_attach(device_t parent, device_t self, void *aux)
 	ACPI_STATUS rv;
 
 	sc->sc_first = true;
-	sc->sc_have_fan = false;
 	sc->sc_node = aa->aa_node;
 	sc->sc_zone.tzp = ATZ_TZP_RATE;
 
@@ -196,9 +193,10 @@ acpitz_attach(device_t parent, device_t self, void *aux)
 	 *	some HP laptops. Arguably these should not
 	 *	appear in a generic device driver like this.
 	 */
-	if (acpitz_get_fanspeed(self, &sc->sc_zone.fanmin,
-		&sc->sc_zone.fanmax, &sc->sc_zone.fancurrent) == 0)
-		sc->sc_have_fan = true;
+	sc->sc_have_fan =
+	    acpitz_get_integer(self, "FMIN", &sc->sc_zone.fanmin) == 0 &&
+	    acpitz_get_integer(self, "FMAX", &sc->sc_zone.fanmax) == 0 &&
+	    acpitz_get_integer(self, "FRSP", &sc->sc_zone.fancurrent) == 0;
 
 	acpitz_get_zone(self, 1);
 	acpitz_get_status(self);
@@ -273,7 +271,7 @@ acpitz_get_status(void *opaque)
 {
 	device_t dv = opaque;
 	struct acpitz_softc *sc = device_private(dv);
-	uint32_t tmp, fmin, fmax, fcurrent;
+	uint32_t tmp;
 	int active, changed, flags, i;
 
 	sc->sc_zone_expire--;
@@ -296,17 +294,18 @@ acpitz_get_status(void *opaque)
 	if (sc->sc_first != false)
 		sc->sc_zone.prevtmp = tmp; /* XXX: Sanity check? */
 
-	if (acpitz_get_fanspeed(dv, &fmin, &fmax, &fcurrent) == 0) {
-
-		if (fcurrent != ATZ_TMP_INVALID)
-			sc->sc_zone.fancurrent = fcurrent;
-	}
-
 	sc->sc_temp_sensor.state = ENVSYS_SVALID;
 	sc->sc_temp_sensor.value_cur = ATZ2UKELVIN(sc->sc_zone.tmp);
 
-	sc->sc_fan_sensor.state = ENVSYS_SVALID;
-	sc->sc_fan_sensor.value_cur = sc->sc_zone.fancurrent;
+	/* Only the current speed is dynamic. Probe optional methods once. */
+	if (sc->sc_have_fan) {
+		if (acpitz_get_integer(dv, "FRSP", &sc->sc_zone.fancurrent) == 0 &&
+		    sc->sc_zone.fancurrent != ATZ_TMP_INVALID) {
+			sc->sc_fan_sensor.value_cur = sc->sc_zone.fancurrent;
+			sc->sc_fan_sensor.state = ENVSYS_SVALID;
+		} else
+			sc->sc_fan_sensor.state = ENVSYS_SINVALID;
+	}
 
 	ACPI_DEBUG_PRINT((ACPI_DB_INFO, "%s: zone temperature is %s C\n",
 		device_xname(dv), acpitz_celcius_string(sc->sc_zone.tmp)));
@@ -643,50 +642,6 @@ acpitz_get_integer(device_t dv, const char *cm, uint32_t *val)
 	*val = tmp;
 
 	return 0;
-}
-
-static int
-acpitz_get_fanspeed(device_t dv,
-    uint32_t *fanmin, uint32_t *fanmax, uint32_t *fancurrent)
-{
-	struct acpitz_softc *sc = device_private(dv);
-	ACPI_INTEGER fmin, fmax, fcurr;
-	ACPI_HANDLE handle;
-	ACPI_STATUS rv;
-	int rc = 0;
-
-	handle = sc->sc_node->ad_handle;
-
-	rv = acpi_eval_integer(handle, "FMIN", &fmin);
-
-	if (ACPI_FAILURE(rv)) {
-		fmin = ATZ_TMP_INVALID;
-		rc = 1;
-	}
-
-	rv = acpi_eval_integer(handle, "FMAX", &fmax);
-
-	if (ACPI_FAILURE(rv)) {
-		fmax = ATZ_TMP_INVALID;
-		rc = 1;
-	}
-	rv = acpi_eval_integer(handle, "FRSP", &fcurr);
-
-	if (ACPI_FAILURE(rv)) {
-		fcurr = ATZ_TMP_INVALID;
-		rc = 1;
-	}
-
-	if (fanmin != NULL)
-		*fanmin = fmin;
-
-	if (fanmax != NULL)
-		*fanmax = fmax;
-
-	if (fancurrent != NULL)
-		*fancurrent = fcurr;
-
-	return rc;
 }
 
 #ifdef notyet
