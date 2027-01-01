@@ -11,9 +11,9 @@
 # Started from ~/.xinitrc or the Mahogany session; paused while the panel is off.
 PATH=/usr/local/bin:/sbin:/usr/sbin:/bin:/usr/bin:/usr/pkg/bin
 export PATH
-out=/tmp/.statusline
+out=${STATUSBAR_OUTPUT:-/tmp/.statusline}
 sock=${XDG_RUNTIME_DIR:-/nonexistent}/mahogany.sock
-pending=0 slow=1 last=
+pending=0 slow=1 last= sp=
 trap 'pending=1' USR1
 trap 'pending=1 slow=1' USR2
 
@@ -26,9 +26,21 @@ sample_slow() {
 }
 
 while :; do
-	full=$slow; pending=0 slow=0	# reset first: a signal may land below
-	[ $full = 1 ] && sample_slow
-	line=$(STATUSBAR_SLOW="$snapshot" statusbar 2>/dev/null)
+	pending=0
+	if [ "$slow" = 1 ]; then
+		slow=0
+		# Realign after resume. Arm before sampling so even a slow ACPI
+		# read or compositor reply can't make us skip a minute.
+		if [ -n "$sp" ]; then
+			kill "$sp" 2>/dev/null
+			wait "$sp" 2>/dev/null
+		fi
+		now=$(date +%H:%M:%S)
+		clock=${now%:*} s=${now##*:}
+		sleep $((60 - ${s#0})) & sp=$!
+		sample_slow
+	fi
+	line=$(STATUSBAR_CLOCK="$clock" STATUSBAR_SLOW="$snapshot" statusbar 2>/dev/null)
 	# The line starts "ram=.. cpu=.. temp=.. "; the rest decides.
 	key=${line#* * * }
 	if [ -n "$line" ] && [ "$key" != "$last" ]; then
@@ -37,13 +49,10 @@ while :; do
 		[ -S "$sock" ] && MAHOGANY_SOCKET=$sock \
 		    mahoganyctl '(bar-status-changed)' >/dev/null 2>&1
 	fi
-	# Sleep to the next minute boundary; a signal cuts the wait short, and
-	# one that came in while sampling means sampling again straight away.
-	s=$(date +%S); s=${s#0}
-	sleep $((60 - s)) & sp=$!
-	if [ $pending = 0 ] && wait $sp; then
-		slow=1			# the minute turned over
-	else
-		kill $sp 2>/dev/null
+	# USR1 interrupts wait, not sleep. Keep the same minute deadline
+	# across volume key repeats, including events during sampling.
+	[ "$pending" = 1 ] && continue
+	if wait "$sp" || [ "$pending" = 0 ]; then
+		sp= slow=1
 	fi
 done

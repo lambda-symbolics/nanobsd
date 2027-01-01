@@ -16,7 +16,7 @@ export PATH
   echo '@cpu'; sysctl -n kern.cp_time 2>/dev/null
   echo '@audio'; mixerctl -a 2>/dev/null
   echo "boost=$(sysctl -n hw.audio0.boost 2>/dev/null)"
-  echo '@clock'; date +%H:%M
+  echo '@clock'; printf '%s\n' "${STATUSBAR_CLOCK:-$(date +%H:%M)}"
 } | awk -v state="${STATUSBAR_CPU_STATE:-/tmp/.statusbar.cp}" '
   BEGIN {
     ram=cpu=temp=vol=mic=bat=bats="?"
