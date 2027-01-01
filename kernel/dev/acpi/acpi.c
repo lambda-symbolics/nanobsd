@@ -3958,9 +3958,9 @@ acpi_enter_freeze(void)
 
 	acpi_lps0_exit();
 
-	acpi_wakedev_commit(sc, ACPI_STATE_S0);
-	/* Power resources must be available before any driver accesses its BAR. */
+	/* Reacquire D0 rails before dropping temporary _PRW holds. */
 	acpi_s2idle_powerdown(sc, ACPI_STATE_D0);
+	acpi_wakedev_commit(sc, ACPI_STATE_S0);
 
 resume_devices:
 	/* Reverse only this transaction, preserving devices already suspended. */
