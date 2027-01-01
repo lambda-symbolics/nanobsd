@@ -780,11 +780,12 @@ lpsched_pack_pick(struct lwp *l, struct cpu_info *pivot)
  * the only place realtime and kernel work can be protected from it.
  */
 static inline u_int
-lpsched_min_catch(struct cpu_info *local, struct cpu_info *remote_ci)
+lpsched_min_catch(struct cpu_info *local, struct cpu_info *remote_ci,
+    u_int have)
 {
 	struct schedstate_percpu *remote = &remote_ci->ci_schedstate;
 	struct cpu_info *tci;
-	u_int raised, have;
+	u_int raised;
 
 	if (!lpsched_packing())
 		return min_catch;
@@ -806,13 +807,8 @@ lpsched_min_catch(struct cpu_info *local, struct cpu_info *remote_ci)
 			return min_catch;
 	}
 	raised = min_catch + lpsched_pack;
-	/*
-	 * Only a hold if the threshold actually rejects work that was there
-	 * to take.  sched_idle() calls this while scanning every CPU, so
-	 * counting unconditionally recorded a "hold" for each empty queue.
-	 */
-	have = atomic_load_relaxed(&remote->spc_mcount);
-	if (have > 0 && have < raised)
+	/* Callers already filtered out queues with no migratable work. */
+	if (have < raised)
 		lpsched_stat(LPSCHED_ST_CATCH_HELD);
 	return raised;
 }
@@ -925,6 +921,7 @@ sched_catchlwp(struct cpu_info *ci)
 	TAILQ_HEAD(, lwp) *q_head;
 	struct lwp *l;
 	bool gentle;
+	u_int have;
 
 	curspc = &curci->ci_schedstate;
 	spc = &ci->ci_schedstate;
@@ -935,9 +932,9 @@ sched_catchlwp(struct cpu_info *ci)
 	 */
 	gentle = !cpu_is_better(curci, ci);
 
-	if (atomic_load_relaxed(&spc->spc_mcount) <
-	    (gentle ? lpsched_min_catch(curci, ci) : 1) ||
-	    curspc->spc_psid != spc->spc_psid) {
+	have = atomic_load_relaxed(&spc->spc_mcount);
+	if (have == 0 || curspc->spc_psid != spc->spc_psid ||
+	    (gentle && have < lpsched_min_catch(curci, ci, have))) {
 		spc_unlock(ci);
 		return NULL;
 	}
@@ -1151,12 +1148,15 @@ sched_idle(void)
 		/* In the inner loop scroll through all CPUs in package. */
 		inner = outer;
 		do {
+			unsigned int have;
 			/* Don't hit the locks unless needed. */
 			tspc = &inner->ci_schedstate;
 			if (ci == inner || inner == mci ||
-			    spc->spc_psid != tspc->spc_psid ||
-			    atomic_load_relaxed(&tspc->spc_mcount) <
-			    lpsched_min_catch(ci, inner)) {
+			    spc->spc_psid != tspc->spc_psid) {
+				continue;
+			}
+			have = atomic_load_relaxed(&tspc->spc_mcount);
+			if (have == 0 || have < lpsched_min_catch(ci, inner, have)) {
 				continue;
 			}
 			spc_dlock(ci, inner);
