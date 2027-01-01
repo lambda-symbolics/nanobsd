@@ -62,16 +62,28 @@ __KERNEL_RCSID(0, "$NetBSD: kern_reboot.c,v 1.5 2024/03/05 14:15:36 thorpej Exp 
  * at the rebooter gate below anyway.  So, independently of both:
  *
  * - lispbsd_shutdown_mark() names each step (an unmount, a detach, a PMF
- *   shutdown callback, a shutdown hook) before it starts, in a record and
- *   on the console, and restarts the deadline;
+ *   shutdown callback, a shutdown hook) in a record before the step starts,
+ *   and restarts the deadline;
  * - every CPU checks the deadline in hardclock (cidle keeps the ticks
  *   periodic once shutting_down is set), and the first to see it pass
  *   prints the step that never finished and resets the machine directly.
  *   The message buffer survives that warm reset: read it in the next dmesg.
  *
  * kern.lispbsd_shutdown_timeout: seconds without progress (0: off).
+ *
+ * kern.lispbsd_shutdown_trace: the amount of the trace in the message
+ * buffer.  The watchdog names the stuck step at every level.
+ *   0: no trace.
+ *   1: a line for each step.
+ *   2: a line for each step, the busy vnodes of a failed unmount, and a
+ *      write-back of the CPU caches after each line.  The write-back keeps
+ *      the last lines if the machine is reset by hand, and it costs a few
+ *      milliseconds for each line.
+ *  -1: 2 on a verbose boot (-v or -x), 0 on other boots.  This is the
+ *      default.
  */
 int		lispbsd_shutdown_timeout = 60;
+int		lispbsd_shutdown_trace = -1;
 /*
  * TSC value; 0: disarmed.  Not getticks(): that only advances on the
  * primary CPU's tick, which is the one stuck if the hang runs at high IPL
@@ -85,25 +97,42 @@ static volatile u_int lispbsd_shutdown_fired;
 void	lispbsd_shutdown_mark(const char *, const char *);
 void	lispbsd_shutdown_disarm(void);
 void	lispbsd_shutdown_tick(void);
+int	lispbsd_shutdown_trace_level(void);
+
+/* Returns the level of kern.lispbsd_shutdown_trace in effect (0 to 2). */
+int
+lispbsd_shutdown_trace_level(void)
+{
+
+	if (lispbsd_shutdown_trace >= 0)
+		return lispbsd_shutdown_trace;
+	return (boothowto & (AB_VERBOSE | AB_DEBUG)) != 0 ? 2 : 0;
+}
 
 void
 lispbsd_shutdown_mark(const char *stage, const char *what)
 {
+	int level;
 
-	if (!shutting_down || lispbsd_shutdown_timeout <= 0)
+	if (!shutting_down)
 		return;
 	lispbsd_shutdown_stage = stage;
 	strlcpy(lispbsd_shutdown_what, what != NULL ? what : "",
 	    sizeof(lispbsd_shutdown_what));
-	lispbsd_shutdown_deadline = cpu_counter() +
-	    (uint64_t)lispbsd_shutdown_timeout * cpu_frequency(curcpu());
-	printf("shutdown: %s %s\n", stage, lispbsd_shutdown_what);
+	if (lispbsd_shutdown_timeout > 0)
+		lispbsd_shutdown_deadline = cpu_counter() +
+		    (uint64_t)lispbsd_shutdown_timeout *
+		    cpu_frequency(curcpu());
+	level = lispbsd_shutdown_trace_level();
+	if (level >= 1)
+		printf("shutdown: %s %s\n", stage, lispbsd_shutdown_what);
 	/*
 	 * Into RAM now: a reset discards dirty cache lines, so the newest
-	 * breadcrumbs (the ones that matter) would be lost, and wbinvd on
-	 * the CPU that notices the deadline does not reach this CPU's cache.
+	 * lines (the ones that matter) would be lost, and wbinvd on the CPU
+	 * that notices the deadline does not reach the cache of this CPU.
 	 */
-	wbinvd();
+	if (level >= 2)
+		wbinvd();
 }
 
 void
@@ -187,6 +216,14 @@ SYSCTL_SETUP(sysctl_kern_lispbsd_shutdown_setup, "kern.lispbsd_shutdown_timeout"
 	    SYSCTL_DESCR("Reset a shutdown that makes no progress for this "
 		"many seconds, naming the step it is stuck in (0: off)"),
 	    NULL, 0, &lispbsd_shutdown_timeout, 0, CTL_KERN, CTL_CREATE,
+	    CTL_EOL);
+
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT |
+	    CTLFLAG_READWRITE, CTLTYPE_INT, "lispbsd_shutdown_trace",
+	    SYSCTL_DESCR("Shutdown trace in the message buffer: 0 none, "
+		"1 a line for each step, 2 also busy vnodes and cache "
+		"write-backs, -1 2 on verbose boots and 0 on others"),
+	    NULL, 0, &lispbsd_shutdown_trace, 0, CTL_KERN, CTL_CREATE,
 	    CTL_EOL);
 }
 

@@ -595,6 +595,7 @@ struct ctldebug debug1 = { "busyprt", &busyprt };
 
 /* LISPBSD: shutdown breadcrumbs, kern_reboot.c */
 void	lispbsd_shutdown_mark(const char *, const char *);
+int	lispbsd_shutdown_trace_level(void);
 
 static vnode_t *
 vflushnext(struct vnode_iterator *marker, int *when)
@@ -696,11 +697,13 @@ vflush(struct mount *mp, vnode_t *skipvp, int flags)
 		while ((vp = vflushnext(marker, &when)) != NULL) {
 			/*
 			 * LISPBSD: at shutdown, describe the first busy
-			 * vnodes of the last pass.  vflush_one() drops the
-			 * reference, so the vnode is printed before.
+			 * vnodes of the last pass if the trace asks for them.
+			 * vflush_one() drops the reference, so the vnode is
+			 * printed before.
 			 */
 			if (shutting_down && retries == 0 && busy < 5 &&
-			    vrefcnt(vp) > 1)
+			    vrefcnt(vp) > 1 &&
+			    lispbsd_shutdown_trace_level() >= 2)
 				vprint("vflush: busy vnode", vp);
 			error = vflush_one(vp, skipvp, flags);
 			if (error == EBUSY) {

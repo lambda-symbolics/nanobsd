@@ -526,6 +526,52 @@ uhub_attach(device_t parent, device_t self, void *aux)
 	config_pending_decr(self);
 }
 
+/*
+ * LispBSD: The debounce interval (TATTDB) of the USB specification, the
+ * interval between two reads of the port status, and the longest wait, all
+ * in milliseconds.
+ */
+#define	UHUB_DEBOUNCE_STABLE	100
+#define	UHUB_DEBOUNCE_STEP	25
+#define	UHUB_DEBOUNCE_TIMEOUT	1500
+
+/*
+ * LispBSD: Wait until the connection on PORT of the hub DEV is stable.  The
+ * connection is stable if the connect status stays the same for
+ * UHUB_DEBOUNCE_STABLE milliseconds.  Returns true if a device is connected
+ * at the end.  Returns false if no device is connected, if the status cannot
+ * be read, or if the connection is not stable after UHUB_DEBOUNCE_TIMEOUT
+ * milliseconds.
+ */
+static bool
+uhub_debounce(struct usbd_device *dev, int port)
+{
+	usb_port_status_t ps;
+	int connected = -1, now, stable = 0, total;
+
+	for (total = 0; total <= UHUB_DEBOUNCE_TIMEOUT;
+	     total += UHUB_DEBOUNCE_STEP) {
+		if (usbd_get_port_status(dev, port, &ps) !=
+		    USBD_NORMAL_COMPLETION)
+			return false;
+		now = (UGETW(ps.wPortStatus) & UPS_CURRENT_CONNECT_STATUS) != 0;
+		if (UGETW(ps.wPortChange) & UPS_C_CONNECT_STATUS) {
+			usbd_clear_port_feature(dev, port,
+			    UHF_C_PORT_CONNECTION);
+			stable = 0;
+		} else if (now == connected) {
+			stable += UHUB_DEBOUNCE_STEP;
+			if (stable >= UHUB_DEBOUNCE_STABLE)
+				return now != 0;
+		} else {
+			stable = 0;
+		}
+		connected = now;
+		usbd_delay_ms(dev, UHUB_DEBOUNCE_STEP);
+	}
+	return false;
+}
+
 usbd_status
 uhub_explore(struct usbd_device *dev)
 {
@@ -731,8 +777,16 @@ uhub_explore(struct usbd_device *dev)
 		DPRINTF("unit %jd dev->speed=%ju dev->depth=%ju",
 		    device_unit(sc->sc_dev), dev->ud_speed, dev->ud_depth, 0);
 
-		/* Wait for maximum device power up time. */
-		usbd_delay_ms(dev, USB_PORT_POWERUP_DELAY);
+		/*
+		 * LispBSD: Wait until the connection is stable, as the USB
+		 * specification asks, instead of a fixed
+		 * USB_PORT_POWERUP_DELAY (300 ms).
+		 */
+		if (!uhub_debounce(dev, port)) {
+			DPRINTF("uhub%jd port %jd not stable or empty",
+			    device_unit(sc->sc_dev), port, 0, 0);
+			continue;
+		}
 
 		/* Reset port, which implies enabling it. */
 		if (usbd_reset_port(dev, port, &up->up_status)) {

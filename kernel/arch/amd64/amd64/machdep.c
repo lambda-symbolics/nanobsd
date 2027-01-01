@@ -1810,6 +1810,18 @@ init_x86_64(paddr_t first_avail)
 
 	KASSERT(first_avail % PAGE_SIZE == 0);
 
+	/*
+	 * LispBSD: The cycle counter counts from the CPU reset, so this value
+	 * is the time spent in the firmware and the boot loader.  It is also
+	 * the start of the time stamps in the message buffer while the system
+	 * is cold, subr_prf.c.
+	 */
+	{
+		extern uint64_t lispbsd_tsc_entry;
+
+		lispbsd_tsc_entry = rdtsc();
+	}
+
 #ifdef XENPV
 	KASSERT(HYPERVISOR_shared_info != NULL);
 	cpu_info_primary.ci_vcpu = &HYPERVISOR_shared_info->vcpu_info[0];

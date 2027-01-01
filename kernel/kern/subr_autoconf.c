@@ -127,15 +127,35 @@ __KERNEL_RCSID(0, "$NetBSD: subr_autoconf.c,v 1.314 2023/07/18 11:57:37 riastrad
 
 #ifdef __HAVE_CPU_COUNTER
 /*
- * LispBSD: The shortest attach, in milliseconds, whose duration is printed.
+ * LispBSD: The shortest probe or attach, in milliseconds, whose duration is
+ * printed.
  */
-#define	CONFIG_ATTACH_SLOW_MS	50
+#define	CONFIG_SLOW_MS	20
+
+/* LispBSD: The value of the cycle counter at the kernel entry, subr_prf.c. */
+extern uint64_t lispbsd_tsc_entry;
+
+/*
+ * LispBSD: Returns the number of milliseconds since START, a value of the
+ * cycle counter.  Returns 0 if the counter or its frequency is unknown.  The
+ * cycle counter is read because the clock does not advance before
+ * interrupts are enabled.
+ */
+static uint64_t
+config_elapsed_ms(uint64_t start)
+{
+	const uint64_t freq = cpu_frequency(curcpu());
+
+	if (freq == 0 || !cpu_hascounter())
+		return 0;
+	return (cpu_counter() - start) * 1000 / freq;
+}
 
 /*
  * LispBSD: Print the name of DEV and the duration of its attach function if
- * the function ran for CONFIG_ATTACH_SLOW_MS or longer.  START is the value
- * of the cycle counter before the call.  The cycle counter is read because
- * the clock does not advance before interrupts are enabled.
+ * the function ran for CONFIG_SLOW_MS or longer.  START is the value of the
+ * cycle counter before the call.  For the root device, also print the time
+ * from the CPU reset to the kernel entry.
  */
 static void
 config_attach_report(device_t dev, uint64_t start)
@@ -143,12 +163,30 @@ config_attach_report(device_t dev, uint64_t start)
 	const uint64_t freq = cpu_frequency(curcpu());
 	uint64_t ms;
 
-	if (freq == 0 || !cpu_hascounter())
-		return;
-	ms = (cpu_counter() - start) * 1000 / freq;
-	if (ms >= CONFIG_ATTACH_SLOW_MS)
-		aprint_normal("autoconf: %s attached in %" PRIu64 " ms\n",
+	ms = config_elapsed_ms(start);
+	if (ms >= CONFIG_SLOW_MS)
+		aprint_verbose("autoconf: %s attached in %" PRIu64 " ms\n",
 		    device_xname(dev), ms);
+	if (device_parent(dev) == NULL && lispbsd_tsc_entry != 0 && freq != 0)
+		aprint_verbose("LispBSD: the kernel started %" PRIu64 " ms "
+		    "after the CPU reset\n", lispbsd_tsc_entry * 1000 / freq);
+}
+
+/*
+ * LispBSD: Print the name of the driver in CF and the duration of its probe
+ * function at PARENT if the function ran for CONFIG_SLOW_MS or longer.
+ * START is the value of the cycle counter before the call.
+ */
+static void
+config_match_report(device_t parent, cfdata_t cf, uint64_t start)
+{
+	uint64_t ms;
+
+	ms = config_elapsed_ms(start);
+	if (ms >= CONFIG_SLOW_MS)
+		aprint_verbose("autoconf: probe of %s at %s took %" PRIu64
+		    " ms\n", cf->cf_name,
+		    parent != NULL ? device_xname(parent) : "root", ms);
 }
 #endif
 
@@ -1089,7 +1127,14 @@ config_match(device_t parent, cfdata_t cf, void *aux)
 		return 0;
 	}
 
+#ifdef __HAVE_CPU_COUNTER
+	const uint64_t match_start = cpu_hascounter() ? cpu_counter() : 0;
+	const int rv = (*ca->ca_match)(parent, cf, aux);
+	config_match_report(parent, cf, match_start);
+	return rv;
+#else
 	return (*ca->ca_match)(parent, cf, aux);
+#endif
 }
 
 /*
@@ -2687,7 +2732,7 @@ config_pending_decr(device_t dev)
 #endif
 	mutex_exit(&config_misc_lock);
 	if (report)
-		aprint_normal("autoconf: %s is configured\n",
+		aprint_verbose("autoconf: %s is configured\n",
 		    device_xname(dev));
 }
 

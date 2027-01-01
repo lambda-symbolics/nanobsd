@@ -437,9 +437,12 @@ pckbc0		at isa?			# pc keyboard controller
 pckbd*		at pckbc?		# PC keyboard
 pms*		at pckbc?		# PS/2 mouse for wsmouse
 #options 	PMS_DISABLE_POWERHOOK	# Disable PS/2 reset on resume
-options 	PMS_SYNAPTICS_TOUCHPAD	# Enable support for Synaptics Touchpads
-options 	PMS_ELANTECH_TOUCHPAD	# Enable support for Elantech Touchpads
-options 	PMS_ALPS_TOUCHPAD	# Enable support for Alps Touchpads
+# LispBSD: The PS/2 port of the X1 Nano has only the TrackPoint, and the
+# touchpad is an I2C device (imt).  The three touchpad probes below failed at
+# every boot and made the attach of pms0 slower.
+#options 	PMS_SYNAPTICS_TOUCHPAD	# Enable support for Synaptics Touchpads
+#options 	PMS_ELANTECH_TOUCHPAD	# Enable support for Elantech Touchpads
+#options 	PMS_ALPS_TOUCHPAD	# Enable support for Alps Touchpads
 vga*		at pci? dev ? function ?
 genfb*		at pci? dev ? function ?
 #options 	VCONS_DRAW_INTR	# LISPBSD: disable flaky async draw (boot race)

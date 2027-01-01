@@ -70,6 +70,16 @@ __KERNEL_RCSID(0, "$NetBSD: subr_prf.c,v 1.203 2023/08/29 21:23:14 andvar Exp $"
 
 #include <dev/cons.h>
 
+#if defined(__HAVE_CPU_COUNTER) && !defined(_RUMPKERNEL)
+#include <machine/cpu_counter.h>
+
+/*
+ * LispBSD: The value of the cycle counter at the kernel entry, set by the
+ * machine-dependent start code.  0 means that the value is unknown.
+ */
+uint64_t lispbsd_tsc_entry;
+#endif
+
 #include <net/if.h>
 
 static kmutex_t kprintf_mtx;
@@ -466,7 +476,23 @@ addtstamp(int flags, struct tty *tp)
 		log_ts_prec = prec;
 	}
 
-	getnanouptime(&ts);
+#if defined(__HAVE_CPU_COUNTER) && !defined(_RUMPKERNEL)
+	/*
+	 * LispBSD: The uptime clock does not advance while the system is
+	 * cold, because the clock interrupt does not run yet.  The stamp is
+	 * then the time since the kernel entry, read from the cycle counter,
+	 * plus the 1 s at which the uptime clock starts.
+	 */
+	const uint64_t freq = cpu_hascounter() ? cpu_frequency(curcpu()) : 0;
+
+	if (cold && lispbsd_tsc_entry != 0 && freq != 0) {
+		const uint64_t t = cpu_counter() - lispbsd_tsc_entry;
+
+		ts.tv_sec = 1 + t / freq;
+		ts.tv_nsec = (long)((t % freq) * 1000000000 / freq);
+	} else
+#endif
+		getnanouptime(&ts);
 
 	for (n = prec, fsec = ts.tv_nsec; n < 8; n++)
 		fsec /= 10;
