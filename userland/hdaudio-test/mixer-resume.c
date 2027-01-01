@@ -38,6 +38,8 @@ static struct audio_softc *last_irq;
 	if (last_irq) { audio_pintr(last_irq); last_irq = NULL; } \
 } while (0)
 #define mutex_exit(lock) ((void)0)
+#define callout_stop(ch) ((void)0)
+#define audio_idle_arm(sc) ((void)0)
 static int audio_idle_wake(struct audio_softc *);
 static int wake(void *arg) { return *(int *)arg; }
 #define audio_exlock_mutex_enter(sc) ((sc)->sc_exlock = true, 0)

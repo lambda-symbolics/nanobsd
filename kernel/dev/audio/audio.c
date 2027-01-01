@@ -2669,10 +2669,13 @@ bad:
 	if (rmixer_started) {
 		mutex_enter(sc->sc_lock);
 		audio_rmixer_halt(sc);
+		if (sc->sc_popens > 0 && !sc->sc_pbusy)
+			audio_idle_arm(sc);
 		mutex_exit(sc->sc_lock);
 	}
 
 	if (hw_opened) {
+		callout_stop(&sc->sc_idle_park);
 		if (sc->hw_if->close) {
 			mutex_enter(sc->sc_lock);
 			mutex_enter(sc->sc_intr_lock);
@@ -2824,6 +2827,7 @@ audio_unlink(struct audio_softc *sc, audio_file_t *file)
 
 	/* Call hw close if this is the last track. */
 	if (sc->sc_popens + sc->sc_ropens == 0) {
+		callout_stop(&sc->sc_idle_park);
 		if (sc->hw_if->close) {
 			TRACE(2, "hw_if close");
 			mutex_enter(sc->sc_intr_lock);
@@ -6513,6 +6517,8 @@ audio_idle_wake(struct audio_softc *sc)
 	KASSERT(mutex_owned(sc->sc_lock));
 	KASSERT(sc->sc_exlock);
 
+	/* Once streaming, count idle blocks instead of waiting for open's timer. */
+	callout_stop(&sc->sc_idle_park);
 	if (!sc->sc_idle_stopped)
 		return 0;
 	mutex_exit(sc->sc_lock);
@@ -6535,8 +6541,9 @@ audio_idle_work(struct work *wk, void *arg)
 	atomic_store_relaxed(&sc->sc_idle_queued, 0);
 	if (audio_exlock_mutex_enter(sc) != 0)
 		return;
-	if (sc->sc_rbusy || sc->sc_idle_stopped || sc->sc_idle_stop_ms <= 0 ||
-	    sc->sc_popens + sc->sc_ropens == 0) {
+	/* During suspend pbusy means restart requested, not DMA running. */
+	if (sc->sc_suspending || sc->sc_rbusy || sc->sc_idle_stopped ||
+	    sc->sc_idle_stop_ms <= 0 || sc->sc_popens + sc->sc_ropens == 0) {
 		audio_exlock_mutex_exit(sc);
 		return;
 	}
@@ -6609,7 +6616,7 @@ audio_idle_arm(struct audio_softc *sc)
 {
 	int ms = sc->sc_idle_stop_ms;
 
-	if (sc->sc_idle_wq == NULL || ms <= 0)
+	if (sc->sc_idle_wq == NULL || ms <= 0 || sc->sc_idle_stopped)
 		return;
 	callout_schedule(&sc->sc_idle_park, MAX(mstohz(ms), 1));
 }
@@ -8612,6 +8619,7 @@ audio_suspend(device_t dv, const pmf_qual_t *qual)
 	if (error)
 		return error;
 	sc->sc_suspending = true;
+	callout_stop(&sc->sc_idle_park);
 	audio_mixer_capture(sc);
 
 	if (sc->sc_pbusy) {
@@ -8666,6 +8674,8 @@ audio_resume(device_t dv, const pmf_qual_t *qual)
 		sc->sc_rbusy = false;
 		audio_rmixer_start(sc);
 	}
+	if (sc->sc_popens > 0 && !sc->sc_pbusy && !sc->sc_rbusy)
+		audio_idle_arm(sc);
 
 	audio_exlock_mutex_exit(sc);
 
