@@ -273,6 +273,7 @@ extern int		maxlwp __read_mostly;	/* max number of lwps */
 #define	LW_CATCHINTR	0x00000100 /* LW_SINTR intent; see sleepq_block(). */
 #define	LW_SYSTEM	0x00000200 /* Kernel thread */
 #define	LW_SYSTEM_FPU	0x00000400 /* Kernel thread with vector/FP enabled */
+#define	LW_S2IDLE	0x00000800 /* Freezer owns LW_WSUSPEND */
 #define	LW_DBGSUSPEND	0x00010000 /* Suspend by debugger */
 #define	LW_WSUSPEND	0x00020000 /* Suspend before return to user */
 #define	LW_BATCH	0x00040000 /* LWP tends to hog CPU */
@@ -375,6 +376,7 @@ lwp_t	*lwp_find_first(proc_t *);
 
 int	lwp_wait(lwp_t *, lwpid_t, lwpid_t *, bool);
 void	lwp_continue(lwp_t *);
+void	lwp_freeze(lwp_t *, bool);
 void	lwp_unsleep(lwp_t *, bool);
 void	lwp_unstop(lwp_t *);
 void	lwp_exit(lwp_t *);

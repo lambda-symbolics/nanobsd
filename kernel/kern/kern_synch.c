@@ -906,7 +906,7 @@ setrunnable(struct lwp *l)
 		break;
 	case LSSUSPENDED:
 		KASSERT(lwp_locked(l, l->l_cpu->ci_schedstate.spc_lwplock));
-		l->l_flag &= ~LW_WSUSPEND;
+		l->l_flag &= ~(LW_WSUSPEND | LW_S2IDLE);
 		p->p_nrlwps++;
 		cv_broadcast(&p->p_lwpcv);
 		break;
