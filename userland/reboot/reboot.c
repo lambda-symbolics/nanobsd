@@ -46,6 +46,7 @@ __RCSID("$NetBSD: reboot.c,v 1.41 2019/08/08 21:14:12 roy Exp $");
 
 #include <sys/reboot.h>
 #include <sys/ioctl.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <dev/wscons/wsconsio.h>
@@ -70,6 +71,17 @@ __RCSID("$NetBSD: reboot.c,v 1.41 2019/08/08 21:14:12 roy Exp $");
 __dead static void usage(void);
 static void lispbsd_splash(void);
 static bool lispbsd_wait_gone(int);
+static void lispbsd_log_line(const char *, bool);
+
+/* LispBSD: The log of the last shutdown. */
+#define	LISPBSD_SHUTDOWN_LOG	"/var/log/shutdown.log"
+
+/* LispBSD: The open log of the shutdown, or NULL. */
+static FILE *lispbsd_log;
+/* LispBSD: The time at which SIGTERM was sent, CLOCK_MONOTONIC. */
+static struct timespec lispbsd_term_time;
+/* LispBSD: The time at which SIGTERM was sent, CLOCK_REALTIME. */
+static struct timespec lispbsd_term_wall;
 
 static int dohalt;
 static int dopoweroff;
@@ -211,6 +223,15 @@ main(int argc, char *argv[])
 	if (kill(1, SIGTSTP) == -1)
 		err(1, "SIGTSTP init");
 
+	/*
+	 * LispBSD: Log the time of each step and the processes that are left
+	 * after SIGTERM, so that a slow shutdown shows which program holds it.
+	 */
+	lispbsd_log = fopen(LISPBSD_SHUTDOWN_LOG, "w");
+	(void)clock_gettime(CLOCK_MONOTONIC, &lispbsd_term_time);
+	(void)clock_gettime(CLOCK_REALTIME, &lispbsd_term_wall);
+	lispbsd_log_line("SIGTERM to all processes", false);
+
 	/* Send a SIGTERM first, a chance to save the buffers. */
 	if (kill(-1, SIGTERM) == -1) {
 		/*
@@ -225,16 +246,29 @@ main(int argc, char *argv[])
 	}
 
 	/*
+	 * LispBSD: A stopped process keeps SIGTERM pending and does not exit
+	 * until SIGKILL.  SIGCONT lets stopped processes run, so that they act
+	 * on the pending SIGTERM.
+	 */
+	(void)kill(-1, SIGCONT);
+
+	/*
 	 * After the processes receive the signal, start the rest of the
 	 * buffers on their way.  Wait 5 seconds between the SIGTERM and
 	 * the SIGKILL to pretend to give everybody a chance.
 	 *
 	 * LispBSD: The wait ends as soon as no other process is left.
 	 */
-	(void)lispbsd_wait_gone(2000);
+	if (lispbsd_wait_gone(2000))
+		lispbsd_log_line("all processes gone", false);
+	else
+		lispbsd_log_line("still running:", true);
 	if (!nflag)
 		sync();
-	(void)lispbsd_wait_gone(3000);
+	if (lispbsd_wait_gone(3000))
+		lispbsd_log_line("all processes gone", false);
+	else
+		lispbsd_log_line("SIGKILL to:", true);
 
 	for (i = 1;; ++i) {
 		if (kill(-1, SIGKILL) == -1) {
@@ -245,11 +279,15 @@ main(int argc, char *argv[])
 		}
 		if (i > 5) {
 			warnx("WARNING: some process(es) wouldn't die");
+			lispbsd_log_line("still running after SIGKILL:", true);
 			break;
 		}
 		(void)lispbsd_wait_gone(2000 * i);
 	}
 
+	lispbsd_log_line("reboot system call", false);
+	if (lispbsd_log != NULL)
+		(void)fclose(lispbsd_log);
 	reboot(howto, bootstr);
 	warn("reboot()");
 	/* FALLTHROUGH */
@@ -309,6 +347,94 @@ lispbsd_wait_gone(int ms)
 			return false;
 		(void)nanosleep(&step, NULL);
 	}
+}
+
+/*
+ * LispBSD: Write the arguments of process PID into BUF of SIZE bytes, with a
+ * space between two arguments.  BUF is empty if the arguments cannot be read.
+ */
+static void
+lispbsd_proc_args(pid_t pid, char *buf, size_t size)
+{
+	int mib[4] = { CTL_KERN, KERN_PROC_ARGS, pid, KERN_PROC_ARGV };
+	size_t len = size - 1, i;
+
+	if (sysctl(mib, 4, buf, &len, NULL, 0) == -1 || len >= size)
+		len = 0;
+	buf[len] = '\0';
+	for (i = 0; i + 1 < len; i++)
+		if (buf[i] == '\0')
+			buf[i] = ' ';
+}
+
+/*
+ * LispBSD: Append the processes that kill(-1, ...) reaches to the log: all
+ * processes except init, the system processes, zombies and this one.  Each
+ * process gets a line with the process ID, the parent process ID, the start
+ * time in milliseconds relative to SIGTERM and the arguments.  A stopped
+ * process is marked as stopped.
+ */
+static void
+lispbsd_log_procs(void)
+{
+	char args[256];
+	long long ms;
+	int mib[6] = { CTL_KERN, KERN_PROC2, KERN_PROC_ALL, 0,
+	    sizeof(struct kinfo_proc2), 0 };
+	struct kinfo_proc2 *kp;
+	const pid_t self = getpid();
+	size_t len, i, n;
+
+	if (sysctl(mib, 6, NULL, &len, NULL, 0) == -1)
+		return;
+	len += len / 4;
+	if ((kp = malloc(len)) == NULL)
+		return;
+	mib[5] = (int)(len / sizeof(*kp));
+	if (sysctl(mib, 6, kp, &len, NULL, 0) == -1) {
+		free(kp);
+		return;
+	}
+	n = len / sizeof(*kp);
+	for (i = 0; i < n; i++) {
+		if (kp[i].p_pid <= 1 || kp[i].p_pid == self ||
+		    (kp[i].p_flag & P_SYSTEM) != 0 || kp[i].p_stat == SZOMB)
+			continue;
+		ms = ((long long)kp[i].p_ustart_sec -
+		    lispbsd_term_wall.tv_sec) * 1000 +
+		    ((long long)kp[i].p_ustart_usec / 1000 -
+		    lispbsd_term_wall.tv_nsec / 1000000);
+		lispbsd_proc_args(kp[i].p_pid, args, sizeof(args));
+		(void)fprintf(lispbsd_log,
+		    "\n  pid %d parent %d started %+lld ms%s: %s",
+		    kp[i].p_pid, kp[i].p_ppid, ms,
+		    kp[i].p_stat == SSTOP ? " stopped" : "",
+		    args[0] != '\0' ? args : kp[i].p_comm);
+	}
+	free(kp);
+}
+
+/*
+ * LispBSD: Append a line to the log if the log is open.  The line contains
+ * the uptime in seconds, the milliseconds since SIGTERM and WHAT.  If LIST is
+ * true, the line also contains the processes that are still running.
+ */
+static void
+lispbsd_log_line(const char *what, bool list)
+{
+	struct timespec now, d;
+
+	if (lispbsd_log == NULL ||
+	    clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+		return;
+	timespecsub(&now, &lispbsd_term_time, &d);
+	(void)fprintf(lispbsd_log, "%lld.%03ld +%lld ms %s",
+	    (long long)now.tv_sec, now.tv_nsec / 1000000,
+	    (long long)d.tv_sec * 1000 + d.tv_nsec / 1000000, what);
+	if (list)
+		lispbsd_log_procs();
+	(void)fputc('\n', lispbsd_log);
+	(void)fflush(lispbsd_log);
 }
 
 static void
