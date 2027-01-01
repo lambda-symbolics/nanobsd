@@ -91,6 +91,7 @@ main(int argc, char *argv[])
 {
 	const char *progname;
 	int i;
+	bool gone;
 	struct passwd *pw;
 	int ch, howto, lflag, nflag, qflag, sverrno, len;
 	const char *user;
@@ -259,16 +260,15 @@ main(int argc, char *argv[])
 	 *
 	 * LispBSD: The wait ends as soon as no other process is left.
 	 */
-	if (lispbsd_wait_gone(2000))
-		lispbsd_log_line("all processes gone", false);
-	else
-		lispbsd_log_line("still running:", true);
+	gone = lispbsd_wait_gone(2000);
+	lispbsd_log_line(gone ? "all processes gone" : "still running:", !gone);
 	if (!nflag)
 		sync();
-	if (lispbsd_wait_gone(3000))
-		lispbsd_log_line("all processes gone", false);
-	else
-		lispbsd_log_line("SIGKILL to:", true);
+	if (!gone) {
+		gone = lispbsd_wait_gone(3000);
+		lispbsd_log_line(gone ? "all processes gone" : "SIGKILL to:",
+		    !gone);
+	}
 
 	for (i = 1;; ++i) {
 		if (kill(-1, SIGKILL) == -1) {
