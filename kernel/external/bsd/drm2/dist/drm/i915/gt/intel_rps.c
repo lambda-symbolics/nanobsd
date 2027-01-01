@@ -1619,15 +1619,23 @@ lispbsd_rps_timer_fn(struct timer_list *t)
 		} else if (dtns > 0 &&
 		    100 * busy < rps->power.down_threshold * dtns &&
 		    rps->cur_freq > rps->min_freq_softlimit) {
+			/* Keep sampling promptly for the end of a boost, but
+			 * don't queue a down step rps_work would ignore. */
+			rps->lispbsd_pm_interval = 1;
+			if (atomic_read(&rps->num_waiters) &&
+			    rps->cur_freq >= rps->boost_freq) {
+				rps->last_adj = 0;
+				goto rearm;
+			}
 			spin_lock_irqsave(&gt->irq_lock, flags);
 			rps->pm_iir |= GEN6_PM_RP_DOWN_THRESHOLD;
 			spin_unlock_irqrestore(&gt->irq_lock, flags);
-			rps->lispbsd_pm_interval = 1;
 			schedule_work(&rps->work);
 		} else {
 			rps->last_adj = 0;
 		}
 
+rearm:
 		/* At least one tick: msecs_to_jiffies() of a few ms is 0 at
 		 * HZ=100, and a timer re-armed for "now" re-runs in the same
 		 * callout pass forever ("softints stuck" panic, kernel 137). */
