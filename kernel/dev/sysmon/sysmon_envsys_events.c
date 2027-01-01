@@ -1018,7 +1018,7 @@ sme_deliver_event(sme_event_t *see)
 		 * otherwise.
 		 */
 		if (!sysmon_low_power && sme_event_check_low_power()) {
-			struct penvsys_state pes;
+			struct penvsys_state pes = { 0 };
 			struct sysmon_envsys *sme = see->see_sme;
 
 			/*
@@ -1047,9 +1047,13 @@ sme_deliver_event(sme_event_t *see)
 static bool
 sme_event_check_low_power(void)
 {
+	/* Avoid a firmware refresh unless cached battery states warrant it. */
+	if (!sme_battery_check())
+		return false;
 	if (!sme_acadapter_check())
 		return false;
 
+	/* The adapter refresh may sleep. Recheck before shutdown. */
 	return sme_battery_check();
 }
 
