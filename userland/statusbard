@@ -19,16 +19,16 @@ trap 'pending=1 slow=1' USR2
 
 sample_slow() {
 	# envstat evaluates ACPI methods for the battery and temperatures.
-	{ echo '@sensors'; envstat 2>/dev/null; } > /tmp/.statusbar.sensors.tmp &&
-	    mv /tmp/.statusbar.sensors.tmp /tmp/.statusbar.sensors
-	{ echo '@wifi'; ifconfig iwx0 2>/dev/null; } > /tmp/.statusbar.wifi.tmp &&
-	    mv /tmp/.statusbar.wifi.tmp /tmp/.statusbar.wifi
+	# Keep both sections in memory. An empty failed probe must not leave
+	# stale data for a disconnected network or a removed battery.
+	snapshot=$(echo '@sensors'; envstat 2>/dev/null
+	           echo '@wifi'; ifconfig iwx0 2>/dev/null)
 }
 
 while :; do
 	full=$slow; pending=0 slow=0	# reset first: a signal may land below
 	[ $full = 1 ] && sample_slow
-	line=$(statusbar 2>/dev/null)
+	line=$(STATUSBAR_SLOW="$snapshot" statusbar 2>/dev/null)
 	# The line starts "ram=.. cpu=.. temp=.. "; the rest decides.
 	key=${line#* * * }
 	if [ -n "$line" ] && [ "$key" != "$last" ]; then
