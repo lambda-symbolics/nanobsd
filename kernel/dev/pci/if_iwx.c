@@ -10162,6 +10162,13 @@ static int iwx_mcast_filter = 1;
 /* The most groups sent to the firmware; more pass all multicast. */
 #define IWX_MCAST_MAX_ADDRS	32
 
+static bool
+iwx_pass_all_mcast(struct ifnet *ifp)
+{
+	return !iwx_mcast_filter ||
+	    (ifp->if_flags & (IFF_ALLMULTI | IFF_PROMISC)) != 0;
+}
+
 static int
 iwx_allow_mcast(struct iwx_softc *sc)
 {
@@ -10182,8 +10189,7 @@ iwx_allow_mcast(struct iwx_softc *sc)
 	/* Fill the padded command directly. iwx_send_cmd copies it. */
 	CTASSERT(sizeof(filter) % 4 == 0);
 	count = 0;
-	pass_all = !iwx_mcast_filter ||
-	    (ifp->if_flags & (IFF_ALLMULTI | IFF_PROMISC)) != 0;
+	pass_all = iwx_pass_all_mcast(ifp);
 	if (!pass_all) {
 		ETHER_LOCK(ec);
 		ETHER_FIRST_MULTI(step, ec, enm);
@@ -10551,6 +10557,12 @@ iwx_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 				err = iwx_init_locked(ifp);
 				if (err)
 					ifp->if_flags &= ~IFF_UP;
+			} else if (cmd == SIOCSIFFLAGS &&
+			    ic->ic_state == IEEE80211_S_RUN &&
+			    (sc->sc_flags & IWX_FLAG_MAC_ACTIVE) != 0 &&
+			    sc->sc_mcast_pass_all != iwx_pass_all_mcast(ifp)) {
+				/* if_flags_set may have changed PROMISC already. */
+				err = iwx_allow_mcast(sc);
 			}
 		} else {
 			if (ifp->if_flags & IFF_RUNNING)
