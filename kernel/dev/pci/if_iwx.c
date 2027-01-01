@@ -2343,6 +2343,7 @@ iwx_reset_tx_ring(struct iwx_softc *sc, struct iwx_tx_ring *ring)
 			break;
 		}
 	}
+	sc->sc_tx_timer[ring->qid] = 0;
 	ring->queued = 0;
 	ring->cur = 0;
 	ring->cur_hw = 0;
@@ -5496,7 +5497,6 @@ iwx_rx_compressed_ba(struct iwx_softc *sc, struct iwx_rx_packet *pkt)
 			continue;
 		ring = &sc->txq[qid];
 		idx = le16toh(ba_tfd->tfd_index);
-		sc->sc_tx_timer[qid] = 0;
 		iwx_txq_advance(sc, ring, idx);
 		iwx_clear_oactive(sc, ring);
 	}
@@ -5727,7 +5727,7 @@ iwx_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, uint16_t idx)
 	count = idx - ring->tail_hw;
 	if (count < 0)
 		count += sc->max_tfd_queue_size;
-	if (count > ring->queued)
+	if (count == 0 || count > ring->queued)
 		return;
 
 	while (count-- > 0) {
@@ -5741,6 +5741,9 @@ iwx_txq_advance(struct iwx_softc *sc, struct iwx_tx_ring *ring, uint16_t idx)
 		ring->tail = (ring->tail + 1) % IWX_TX_RING_COUNT;
 	}
 	ring->tail_hw = idx;
+	/* Only real progress earns another watchdog interval. */
+	if (sc->sc_tx_timer[ring->qid] != 0)
+		sc->sc_tx_timer[ring->qid] = ring->queued ? 15 : 0;
 }
 
 static void
@@ -5791,8 +5794,6 @@ iwx_rx_tx_cmd(struct iwx_softc *sc, struct iwx_rx_packet *pkt,
 	if (qid >= IWX_FIRST_AGG_TX_QUEUE && sizeof(*tx_resp) + sizeof(ssn) +
 	    tx_resp->frame_count * sizeof(tx_resp->status) > len)
 		return;
-
-	sc->sc_tx_timer[qid] = 0;
 
 	if (tx_resp->frame_count > 1) /* A-MPDU */
 		return;
@@ -6744,7 +6745,7 @@ iwx_tx(struct iwx_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 		sc->qfullmsk |= 1 << ring->qid;
 	}
 
-	if (IC2IFP(ic)->if_flags & IFF_UP)
+	if ((IC2IFP(ic)->if_flags & IFF_UP) && sc->sc_tx_timer[ring->qid] == 0)
 		sc->sc_tx_timer[ring->qid] = 15;
 
 	return 0;
