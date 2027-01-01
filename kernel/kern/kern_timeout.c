@@ -930,6 +930,7 @@ callout_hardclock(void)
 #define CALLOUT_NO_NEXT	0x3fffffff
 
 int callout_next_ticks(void);
+int callout_next_ticks_limit(int, int);
 
 static int callout_idle_file = 1;
 
@@ -1124,6 +1125,14 @@ callout_idle_drain(struct callout_cpu *cc)
 int
 callout_next_ticks(void)
 {
+
+	return callout_next_ticks_limit(1, INT_MAX);
+}
+
+/* Publish only the interval cidle might actually stop the tick for. */
+int
+callout_next_ticks_limit(int minskip, int maxskip)
+{
 	struct callout_cpu *cc = curcpu()->ci_data.cpu_callout;
 	struct callout_circq *b, *p;
 	callout_impl_t *c;
@@ -1187,7 +1196,9 @@ callout_next_ticks(void)
 	cc->cc_next_none = none;
 	cc->cc_next_time = earliest;
 out:
-	cc->cc_idle_ticks = best;
+	if (best > maxskip)
+		best = maxskip;
+	cc->cc_idle_ticks = best < minskip ? 0 : best;
 	mutex_spin_exit(cc->cc_lock);
 	if (best < 0)
 		best = 0;

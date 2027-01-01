@@ -219,6 +219,7 @@ cidle_sysctl_tlstats(SYSCTLFN_ARGS)
  * both kernels (a direct reference would make it unloadable on 175).
  */
 static int (*cidle_tc_bound)(void);
+static int (*cidle_callout_limit)(int, int);
 
 static int
 cidle_windup_ticks(void)
@@ -238,7 +239,7 @@ cidle_windup_ticks(void)
 static void
 cidle_idle_tickless(struct cpu_info *ci)
 {
-	int skip, pending, s;
+	int skip, pending, s, minskip, maxskip, force;
 	unsigned elapsed, manual, n;
 	struct cidle_counts *counts = &cidle_counts[cpu_index(ci)];
 
@@ -249,11 +250,9 @@ cidle_idle_tickless(struct cpu_info *ci)
 		return;
 	}
 
-	skip = callout_next_ticks();
-	if (cidle_forceskip > 0)
-		skip = cidle_forceskip;	/* force sustained deep idle; callouts fire late but are replayed */
-	if (skip > cidle_maxskip)
-		skip = cidle_maxskip;	/* heartbeat safety: maxskip <= 1400 (< 15s) */
+	minskip = cidle_minskip;
+	maxskip = cidle_maxskip;
+	force = cidle_forceskip;
 	/*
 	 * The primary CPU's hardclock winds the timecounter up, and every
 	 * clock reader on every CPU measures from that windup: if the counter
@@ -263,11 +262,22 @@ cidle_idle_tickless(struct cpu_info *ci)
 	 */
 	if (CPU_IS_PRIMARY(ci)) {
 		int cap = cidle_windup_ticks();
-		if (cap < skip)
-			skip = cap;
+		if (cap < maxskip)
+			maxskip = cap;
 	}
 
-	if (skip < cidle_minskip) {
+	/* Bound remote kicks by this sleep, not a distant wheel expiry. */
+	if (cidle_callout_limit != NULL && force == 0) {
+		skip = (*cidle_callout_limit)(minskip, maxskip);
+	} else {
+		/* Older kernel or diagnostic override. */
+		skip = callout_next_ticks();
+		if (force > 0)
+			skip = force;
+		if (skip > maxskip)
+			skip = maxskip;
+	}
+	if (skip < minskip) {
 		/*
 		 * Not worth stopping the tick: sleep one mwait; the periodic
 		 * timer wakes us within a tick and delivers hardclock on sti.
@@ -562,6 +572,9 @@ cidle_modcmd(modcmd_t cmd, void *arg)
 			if (ksyms_getval(NULL, "tc_max_windup_ticks", &fn,
 			    KSYMS_PROC) == 0)
 				cidle_tc_bound = (int (*)(void))fn;
+			if (ksyms_getval(NULL, "callout_next_ticks_limit", &fn,
+			    KSYMS_PROC) == 0)
+				cidle_callout_limit = (int (*)(int, int))fn;
 		}
 		mutex_init(&cidle_lock, MUTEX_DEFAULT, IPL_NONE);
 		x86_cpu_idle_get(&cidle_prev_func, cidle_prev_text,
