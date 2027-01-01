@@ -7032,7 +7032,7 @@ iwx_set_pslevel(struct iwx_softc *sc, int dtim, int level, int async)
 	struct ieee80211_node *ni;
 	const struct iwx_pmgt *pmgt;
 	int range, skip_dtim, cmd_flags, err;
-	int dtim_period, dtim_msec, keep_alive;
+	int dtim_period, keep_alive;
 
 	if (ic->ic_opmode == IEEE80211_M_MONITOR)
 		return 0;
@@ -7073,9 +7073,10 @@ iwx_set_pslevel(struct iwx_softc *sc, int dtim, int level, int async)
 	mcmd.id_and_color = htole32(IWX_FW_CMD_ID_AND_COLOR(in->in_id,
 	    in->in_color));
 	dtim_period = ni->ni_dtim_period ? ni->ni_dtim_period : 1;
-	dtim_msec = dtim_period * ni->ni_intval;
-	keep_alive = MAX(3 * dtim_msec, 1000 * IWX_POWER_KEEP_ALIVE_PERIOD_SEC);
-	keep_alive = roundup(keep_alive, 1000) / 1000;
+	/* Firmware requires at least three DTIMs.  One TU is 1024 us. */
+	keep_alive = howmany(3ULL * dtim_period * ni->ni_intval * 1024,
+	    1000000);
+	keep_alive = MAX(keep_alive, IWX_POWER_KEEP_ALIVE_PERIOD_SEC);
 	mcmd.keep_alive_seconds = htole16(keep_alive);
 
 	if (level != 0) {
