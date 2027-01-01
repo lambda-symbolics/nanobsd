@@ -87,6 +87,7 @@ __KERNEL_RCSID(0, "$NetBSD: kern_timeout.c,v 1.79 2023/10/08 13:23:05 ad Exp $")
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/time.h>
 #include <sys/callout.h>
 #include <sys/lwp.h>
 #include <sys/sysctl.h>
@@ -200,6 +201,9 @@ struct callout_cpu {
 	uint64_t	cc_next_scans;	/* full wheel walks */
 	uint64_t	cc_deferred_skips; /* deferrable callouts passed over */
 	int		cc_idle_ticks;	/* sleep proposed at this tick, or 0 */
+	bool		cc_idle_kicked;	/* IPI sent for this proposal */
+	struct bintime	cc_idle_start;	/* wheel stopped at idle entry */
+	int		cc_replay;	/* whole idle ticks still owed */
 };
 
 #ifdef DDB
@@ -489,13 +493,51 @@ static inline void
 callout_wake_earlier(struct callout_cpu *cc, const callout_impl_t *c)
 {
 #if defined(__amd64__) && defined(MULTIPROCESSOR)
-	if (cc->cc_idle_ticks > 1 && cc->cc_cpu != curcpu() &&
+	if (cc->cc_idle_ticks > 1 && !cc->cc_idle_kicked &&
+	    cc->cc_cpu != curcpu() &&
 	    (int)((unsigned)c->c_time - cc->cc_ticks) < cc->cc_idle_ticks &&
 	    callout_next_honoured(c)) {
-		cc->cc_idle_ticks = 0;
+		cc->cc_idle_kicked = true;
 		cpu_kick(cc->cc_cpu);
 	}
 #endif
+}
+
+/*
+ * A remote CPU can schedule on a wheel stopped in idle. Do not charge
+ * the new timeout for whole ticks that elapsed before it was scheduled.
+ * Measure from the proposal under cc_lock, including after an IPI. The
+ * first hardclock freezes this estimate for the rest of the replay.
+ */
+static int
+callout_idle_age(const struct callout_cpu *cc)
+{
+	struct bintime age;
+	uint64_t ticks;
+
+	binuptime(&age);
+	bintime_sub(&age, &cc->cc_idle_start);
+	if (age.sec < 0)
+		return 0;
+	ticks = (uint64_t)age.sec * hz + (((age.frac >> 32) * hz) >> 32);
+	return ticks > (unsigned)cc->cc_idle_ticks ? cc->cc_idle_ticks :
+	    (int)ticks;
+}
+
+static inline int
+callout_deadline(callout_impl_t *c, int to_ticks, struct callout_cpu *cc)
+{
+	u_int deadline = lpsched_coalesce(c, to_ticks, cc->cc_ticks);
+
+	if (__predict_false((cc->cc_idle_ticks > 1 || cc->cc_replay > 0) &&
+	    to_ticks != 0 && cc->cc_cpu != curcpu())) {
+		int age = cc->cc_idle_ticks > 1 ? callout_idle_age(cc) :
+		    cc->cc_replay;
+		u_int room = INT_MAX - (deadline - cc->cc_ticks);
+
+		deadline += MIN((u_int)age, room);
+	}
+	return deadline;
 }
 
 /*
@@ -529,7 +571,7 @@ callout_schedule_locked(callout_impl_t *c, kmutex_t *lock, int to_ticks)
 	if ((c->c_flags & CALLOUT_PENDING) != 0) {
 		/* Leave on existing CPU. */
 		old_time = c->c_time;
-		c->c_time = lpsched_coalesce(c, to_ticks, occ->cc_ticks);
+		c->c_time = callout_deadline(c, to_ticks, occ);
 		if ((int)((unsigned)c->c_time - (unsigned)old_time) < 0) {
 			CIRCQ_REMOVE(&c->c_list);
 			CIRCQ_INSERT(&c->c_list, &occ->cc_todo);
@@ -546,7 +588,7 @@ callout_schedule_locked(callout_impl_t *c, kmutex_t *lock, int to_ticks)
 	if ((c->c_flags & CALLOUT_BOUND) != 0 || cc == occ ||
 	    !mutex_tryenter(cc->cc_lock)) {
 		/* Leave on existing CPU. */
-		c->c_time = lpsched_coalesce(c, to_ticks, occ->cc_ticks);
+		c->c_time = callout_deadline(c, to_ticks, occ);
 		c->c_flags |= CALLOUT_PENDING;
 		CIRCQ_INSERT(&c->c_list, &occ->cc_todo);
 		callout_wake_earlier(occ, c);
@@ -896,6 +938,10 @@ callout_hardclock(void)
 	cc = curcpu()->ci_data.cpu_callout;
 	mutex_spin_enter(cc->cc_lock);
 
+	if (cc->cc_idle_ticks > 1)
+		cc->cc_replay = callout_idle_age(cc);
+	if (cc->cc_replay > 0)
+		cc->cc_replay--;
 	cc->cc_idle_ticks = 0;
 	ticks = ++cc->cc_ticks;
 	/* A busy CPU may not recheck the cache for half a tick wrap. */
@@ -1199,6 +1245,10 @@ out:
 	if (best > maxskip)
 		best = maxskip;
 	cc->cc_idle_ticks = best < minskip ? 0 : best;
+	cc->cc_idle_kicked = false;
+	cc->cc_replay = 0;
+	if (cc->cc_idle_ticks > 1)
+		binuptime(&cc->cc_idle_start);
 	mutex_spin_exit(cc->cc_lock);
 	if (best < 0)
 		best = 0;
