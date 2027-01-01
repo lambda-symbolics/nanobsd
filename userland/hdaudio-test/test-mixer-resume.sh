@@ -6,7 +6,7 @@ src=${1:-$here/../../kernel/dev/audio/audio.c}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 awk '
-    /^audio_(pmixer_(start|halt)|pintr|suspend|resume)\(/ { print prev; body=1 }
+    /^audio_(pmixer_(start|halt)|pintr|suspend|resume|idle_wake)\(/ { print prev; body=1 }
     body { print }
     /^}$/ { body=0 }
     { prev=$0 }

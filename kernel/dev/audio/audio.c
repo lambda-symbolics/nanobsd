@@ -664,16 +664,16 @@ static void audio_track_clear(struct audio_softc *, audio_track_t *);
 static int audio_mixer_init(struct audio_softc *, int,
 	const audio_format2_t *, const audio_filter_reg_t *);
 static void audio_mixer_destroy(struct audio_softc *, audio_trackmixer_t *);
-static void audio_pmixer_start(struct audio_softc *, bool);
+static int  audio_pmixer_start(struct audio_softc *, bool);
 static void audio_pmixer_process(struct audio_softc *);
 static void audio_pmixer_agc(audio_trackmixer_t *, int);
 static void audio_pmixer_boost(audio_trackmixer_t *, int, int);
 static int  audio_pmixer_mix_track(audio_trackmixer_t *, audio_track_t *, int);
 static void audio_pmixer_output(struct audio_softc *);
 static int  audio_pmixer_halt(struct audio_softc *);
-static void audio_rmixer_start(struct audio_softc *);
+static int  audio_rmixer_start(struct audio_softc *);
 static bool audio_idle_due(struct audio_softc *);
-static void audio_idle_wake(struct audio_softc *);
+static int  audio_idle_wake(struct audio_softc *);
 static void audio_idle_park(void *);
 static void audio_idle_arm(struct audio_softc *);
 static void audio_idle_work(struct work *, void *);
@@ -1758,7 +1758,7 @@ audio_track_waitio(struct audio_softc *sc, audio_track_t *track,
 	 * writer on a full paused track sleeps until the unpause restarts
 	 * it.
 	 */
-	if (error == EWOULDBLOCK && sc->sc_idle_stopped)
+	if (error == EWOULDBLOCK && sc->sc_idle_stopped && track->is_pause)
 		error = 0;
 	if (sc->sc_dying) {
 		error = EIO;
@@ -2600,8 +2600,10 @@ audio_open(dev_t dev, struct audio_softc *sc, int flags, int ifmt,
 		}
 
 		mutex_enter(sc->sc_lock);
-		audio_rmixer_start(sc);
+		error = audio_rmixer_start(sc);
 		mutex_exit(sc->sc_lock);
+		if (error)
+			goto bad;
 		rmixer_started = true;
 	}
 
@@ -3002,8 +3004,10 @@ audio_write(struct audio_softc *sc, struct uio *uio, int ioflag,
 	 * The first write starts pmixer.
 	 */
 	if (sc->sc_pbusy == false)
-		audio_pmixer_start(sc, false);
+		error = audio_pmixer_start(sc, false);
 	audio_exlock_mutex_exit(sc);
+	if (error)
+		return error;
 
 	usrbuf = &track->usrbuf;
 	outbuf = &track->outbuf;
@@ -3086,7 +3090,7 @@ audio_write(struct audio_softc *sc, struct uio *uio, int ioflag,
 			if (error)
 				goto abort;
 			if (sc->sc_pbusy == false && sc->sc_idle_stopped)
-				audio_pmixer_start(sc, false);
+				error = audio_pmixer_start(sc, false);
 			audio_exlock_mutex_exit(sc);
 		}
 	}
@@ -3758,8 +3762,10 @@ audio_mmap(struct audio_softc *sc, off_t *offp, size_t len, int prot,
 	 * If no one has played yet, start pmixer here.
 	 */
 	if (sc->sc_pbusy == false)
-		audio_pmixer_start(sc, true);
+		error = audio_pmixer_start(sc, true);
 	audio_exlock_mutex_exit(sc);
+	if (error)
+		goto abort;
 
 	/* Finally, replace the usrbuf from kmem to uvm. */
 	audio_track_lock_enter(track);
@@ -5576,17 +5582,19 @@ audio_mixer_destroy(struct audio_softc *sc, audio_trackmixer_t *mixer)
  * Must be called with sc_lock && sc_exlock held.
  * Must not be called from the interrupt context.
  */
-static void
+static int
 audio_pmixer_start(struct audio_softc *sc, bool force)
 {
 	audio_trackmixer_t *mixer;
-	int minimum;
+	int error, minimum;
 
 	KASSERT(mutex_owned(sc->sc_lock));
 	KASSERT(sc->sc_exlock);
 	KASSERT(sc->sc_pbusy == false);
 
-	audio_idle_wake(sc);
+	error = audio_idle_wake(sc);
+	if (error)
+		return error;
 
 	mutex_enter(sc->sc_intr_lock);
 
@@ -5618,6 +5626,7 @@ audio_pmixer_start(struct audio_softc *sc, bool force)
 	    mixer->hwbuf.head, mixer->hwbuf.used, mixer->hwbuf.capacity);
 
 	mutex_exit(sc->sc_intr_lock);
+	return 0;
 }
 
 /*
@@ -6143,15 +6152,18 @@ audio_pintr(void *arg)
  * Must be called with sc_lock && sc_exlock held.
  * Must not be called from the interrupt context.
  */
-static void
+static int
 audio_rmixer_start(struct audio_softc *sc)
 {
+	int error;
 
 	KASSERT(mutex_owned(sc->sc_lock));
 	KASSERT(sc->sc_exlock);
 	KASSERT(sc->sc_rbusy == false);
 
-	audio_idle_wake(sc);
+	error = audio_idle_wake(sc);
+	if (error)
+		return error;
 
 	mutex_enter(sc->sc_intr_lock);
 
@@ -6161,6 +6173,7 @@ audio_rmixer_start(struct audio_softc *sc)
 	TRACE(3, "end");
 
 	mutex_exit(sc->sc_intr_lock);
+	return 0;
 }
 
 /*
@@ -6492,7 +6505,7 @@ audio_idle_due(struct audio_softc *sc)
  * Must be called with sc_lock && sc_exlock held; drops sc_lock around
  * the driver's hook, which may sleep.
  */
-static void
+static int
 audio_idle_wake(struct audio_softc *sc)
 {
 	int error;
@@ -6501,14 +6514,14 @@ audio_idle_wake(struct audio_softc *sc)
 	KASSERT(sc->sc_exlock);
 
 	if (!sc->sc_idle_stopped)
-		return;
+		return 0;
 	mutex_exit(sc->sc_lock);
 	error = (*sc->sc_idle_wake)(sc->sc_idle_arg);
 	mutex_enter(sc->sc_lock);
-	if (error)
-		audio_printf(sc, "waking the hardware after an idle stop "
-		    "failed: errno=%d\n", error);
-	sc->sc_idle_stopped = false;
+	/* A failed wake leaves the driver's runtime reference parked. */
+	if (!error)
+		sc->sc_idle_stopped = false;
+	return error;
 }
 
 static void
@@ -7788,8 +7801,14 @@ audio_file_setinfo(struct audio_softc *sc, audio_file_t *file,
 		if (ptrack && !pi->pause) {
 			mutex_enter(sc->sc_lock);
 			if (sc->sc_pbusy == false && sc->sc_idle_stopped)
-				audio_pmixer_start(sc, false);
+				error = audio_pmixer_start(sc, false);
 			mutex_exit(sc->sc_lock);
+			if (error) {
+				ptrack->is_pause = saved_ai.play.pause;
+				sc->sc_sound_ppause = saved_ai.play.pause;
+				file->mode = saved_ai.mode;
+				goto abort1;
+			}
 		}
 	}
 	if (pchanges) {
