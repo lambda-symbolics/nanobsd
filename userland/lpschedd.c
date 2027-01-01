@@ -704,9 +704,17 @@ main(int argc, char **argv)
 		c = read_ac_file();
 		if (c != -1)
 			ac = c;
-		load = cpu_busy(&load_max);
-		if (sysctl_get("machdep.lpsched.idle_ms", &idle_ms) == -1)
-			idle_ms = 0;
+		/* On AC the profile is fixed. Start a new load interval at unplug. */
+		load = load_max = 0.0;
+		if (ac == 0) {
+			load = cpu_busy(&load_max);
+			if (last_ac != 0)
+				load = load_max = 0.0;
+			if (sysctl_get("machdep.lpsched.idle_ms", &idle_ms) == -1)
+				idle_ms = 0;
+		} else {
+			load_latched = one_latched = false;
+		}
 		if (ac != last_ac || now_ms() - pl_checked >= PL_CHECK_MS) {
 			apply_pl(ac);
 			verify_epp(cur);
