@@ -74,9 +74,10 @@ __KERNEL_RCSID(0, "$NetBSD: acpi_power.c,v 1.36 2022/05/31 20:28:57 mrg Exp $");
 #define _COMPONENT ACPI_BUS_COMPONENT
 ACPI_MODULE_NAME("acpi_power")
 
-/* One consumer may own both a device-state and a _PRW/driver reference. */
+/* A driver can hold the same rail that _PRW requests during suspend. */
 #define POWER_STATE 1U
 #define POWER_WAKE  2U
+#define POWER_PRW   4U
 
 struct power_ref {
 	struct power_ref *next;
@@ -516,7 +517,7 @@ acpi_power_deregister(ACPI_HANDLE handle)
 	if (ACPI_FAILURE(rv))
 		goto out;
 	for (res = power_last; res != NULL; res = res->prev) {
-		rv = power_release(res, handle, POWER_STATE | POWER_WAKE);
+		rv = power_release(res, handle, POWER_STATE | POWER_WAKE | POWER_PRW);
 		if (ACPI_FAILURE(rv))
 			goto out; /* Keep the record/remaining holds for a retry. */
 	}
@@ -709,8 +710,8 @@ out:
 	return ACPI_SUCCESS(rv);
 }
 
-ACPI_STATUS
-acpi_power_res(ACPI_HANDLE handle, ACPI_HANDLE device, bool on)
+static ACPI_STATUS
+power_set_use(ACPI_HANDLE handle, ACPI_HANDLE device, bool on, unsigned int use)
 {
 	struct acpi_power_res *res;
 	ACPI_STATUS rv;
@@ -724,11 +725,23 @@ acpi_power_res(ACPI_HANDLE handle, ACPI_HANDLE device, bool on)
 		goto out;
 	rv = power_resource(handle, &res);
 	if (ACPI_SUCCESS(rv))
-		rv = on ? power_acquire(res, device, POWER_WAKE) :
-		    power_release(res, device, POWER_WAKE);
+		rv = on ? power_acquire(res, device, use) :
+		    power_release(res, device, use);
 out:
 	mutex_exit(&power_lock);
 	return rv;
+}
+
+ACPI_STATUS
+acpi_power_res(ACPI_HANDLE handle, ACPI_HANDLE device, bool on)
+{
+	return power_set_use(handle, device, on, POWER_WAKE);
+}
+
+ACPI_STATUS
+acpi_power_prw(ACPI_HANDLE handle, ACPI_HANDLE device, bool on)
+{
+	return power_set_use(handle, device, on, POWER_PRW);
 }
 
 #ifndef ACPI_POWER_TEST

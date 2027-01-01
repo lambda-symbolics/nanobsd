@@ -207,7 +207,7 @@ acpi_wakedev_power_set(struct acpi_devnode *ad, bool enable)
 		if (aw->aw_power[i] == NULL)
 			continue;
 
-		(void)acpi_power_res(aw->aw_power[i], ad->ad_handle, enable);
+		(void)acpi_power_prw(aw->aw_power[i], ad->ad_handle, enable);
 	}
 }
 
@@ -293,10 +293,12 @@ acpi_wakedev_commit(struct acpi_softc *sc, int state)
 		return;
 	}
 	SIMPLEQ_FOREACH(ad, &sc->sc_head, ad_list) {
-		if (ad->ad_wakedev == NULL || AcpiGbl_ReducedHardware)
+		if (ad->ad_wakedev == NULL)
 			continue;
-		AcpiSetGpeWakeMask(ad->ad_wakedev->aw_handle,
-		    ad->ad_wakedev->aw_number, ACPI_GPE_DISABLE);
+		if (!AcpiGbl_ReducedHardware)
+			AcpiSetGpeWakeMask(ad->ad_wakedev->aw_handle,
+			    ad->ad_wakedev->aw_number, ACPI_GPE_DISABLE);
+		acpi_wakedev_power_set(ad, false);
 	}
 }
 

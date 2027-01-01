@@ -493,7 +493,12 @@ static void overlapping_targets(void)
 	reset(); common = object("COM", true, 0); a = object("A", false, 15);
 	assert(acpi_power_res(common, a, true) == AE_OK);
 	assert(acpi_power_res(common, a, true) == AE_OK && common->on_calls == 1);
+	assert(acpi_power_prw(common, a, true) == AE_OK);
+	assert(acpi_power_prw(common, a, false) == AE_OK && !common->off_calls);
 	assert(acpi_power_res(common, a, false) == AE_OK && common->off_calls == 1);
+	assert(acpi_power_prw(common, a, true) == AE_OK);
+	assert(acpi_power_prw(common, a, false) == AE_OK && common->off_calls == 2);
+	assert(holds(common) == 0);
 	puts("ok partially overlapping targets and first/last public consumer");
 }
 static void cold_observation(void)

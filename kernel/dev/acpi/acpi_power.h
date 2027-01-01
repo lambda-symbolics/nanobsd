@@ -50,6 +50,7 @@ bool		acpi_power_get(ACPI_HANDLE, int *);
 bool		acpi_power_set(ACPI_HANDLE, int);
 bool		acpi_power_set_flags(ACPI_HANDLE, int, unsigned int);
 ACPI_STATUS	acpi_power_res(ACPI_HANDLE, ACPI_HANDLE, bool);
+ACPI_STATUS	acpi_power_prw(ACPI_HANDLE, ACPI_HANDLE, bool);
 void		acpi_power_add(struct acpi_devnode *);
 
 #endif	/* !_SYS_DEV_ACPI_ACPI_POWER_H */
