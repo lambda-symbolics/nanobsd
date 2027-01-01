@@ -194,27 +194,24 @@ int
 avdtpDiscover(uint8_t *buffer, size_t recvsize,  struct avdtp_sepInfo *sepInfo,
     bool sink)
 {
+	bool seen[64] = { false };
 	size_t offset;
-	bool isSink;
 
-	if (recvsize >= 2) {
-		for (offset = 0; offset < recvsize - 1; offset += 2) {
-			sepInfo->sep = buffer[offset] >> 2;
-			sepInfo->media_Type = buffer[offset+1] >> 4;
-			isSink = (buffer[offset+1] >> 3) & 1;
-			if (buffer[offset] & DISCOVER_SEP_IN_USE ||
-			     isSink != sink)
-				continue;
-			else
-				break;
-		}
-		if (offset > recvsize)
-			return EINVAL;
+	sepInfo->next = sepInfo->count = 0;
+	if (recvsize % 2 != 0)
+		return EINVAL;
+	for (offset = 0; offset < recvsize; offset += 2) {
+		uint8_t id = buffer[offset] >> 2;
+		uint8_t type = buffer[offset + 1];
 
-		return 0;
+		if (id == 0 || id == 63 || seen[id] ||
+		    (buffer[offset] & DISCOVER_SEP_IN_USE) ||
+		    (type >> 4) != mediaTypeAudio || ((type >> 3) & 1) != sink)
+			continue;
+		seen[id] = true;
+		sepInfo->candidates[sepInfo->count++] = id;
 	}
-
-	return EINVAL;
+	return sepInfo->count == 0 ? EINVAL : 0;
 }
 
 void
