@@ -311,71 +311,69 @@ avdtpAutoConfigSBC(int fd, int recvfd, uint8_t *capabilities, size_t cap_len,
     uint8_t sep, uint8_t *freq, uint8_t *mode, uint8_t *alloc_method, uint8_t
     *bitpool, uint8_t* bands, uint8_t *blocks, uint8_t srcsep)
 {
-	uint8_t freqmode, blk_len_sb_alloc, availFreqMode, availConfig; 
+	uint8_t freqmode, blk_len_sb_alloc, selected_mode, selected_bands;
 	uint8_t supBitpoolMin, supBitpoolMax, tmp_mask;
-	size_t i;
+	const uint8_t *sbc = NULL;
+	bool transport = false;
 
-	for (i = 0; i < cap_len - 5; i++) {
-		if (capabilities[i] == mediaTransport &&
-		    capabilities[i + 1] == 0 &&
-		    capabilities[i + 2] == mediaCodec &&
-		    capabilities[i + 4] == mediaTypeAudio &&
-		    capabilities[i + 5] == SBC_CODEC_ID)
-			break;
+	/* Optional service categories can separate transport and codec. */
+	while (cap_len >= 2) {
+		size_t len = capabilities[1];
+
+		if (len > cap_len - 2)
+			return EINVAL;
+		if (capabilities[0] == mediaTransport && len == 0)
+			transport = true;
+		if (capabilities[0] == mediaCodec && len == 6 &&
+		    capabilities[2] == mediaTypeAudio && capabilities[3] == SBC_CODEC_ID)
+			sbc = capabilities + 4;
+		capabilities += len + 2;
+		cap_len -= len + 2;
 	}
-	if (i >= cap_len - 9)
-		goto auto_config_failed;
+	if (cap_len != 0 || !transport || sbc == NULL)
+		return EINVAL;
 
-	availFreqMode = capabilities[i + 6];
-	availConfig = capabilities[i + 7];
-	supBitpoolMin = capabilities[i + 8];
-	supBitpoolMax = capabilities[i + 9];
+	/* Do not narrow our preferences until we find a compatible SEP. */
+	tmp_mask = sbc[0] & (*freq << 4 | *mode);
+	if (!(tmp_mask & 0xf0) || !(tmp_mask & 0x0f))
+		return EINVAL;
+	selected_mode = (uint8_t)(1 << FLS(tmp_mask & 0xf));
+	freqmode = (uint8_t)(0x10 << FLS(tmp_mask >> 4) | selected_mode);
 
-	freqmode = (uint8_t)(*freq << 4 | *mode);
-	tmp_mask = availFreqMode & freqmode;
-	*mode = (uint8_t)(1 << FLS(tmp_mask & 0xf));
-	*freq = (uint8_t)(1 << FLS(tmp_mask >> 4));
-	 
-	freqmode = (uint8_t)(*freq << 4 | *mode);
-	if ((availFreqMode & freqmode) != freqmode)
-		goto auto_config_failed;
+	tmp_mask = sbc[1] & (*blocks << 4 | *bands << 2 | *alloc_method);
+	if (!(tmp_mask & 0xf0) || !(tmp_mask & 0x0c) || !(tmp_mask & 3))
+		return EINVAL;
+	selected_bands = (uint8_t)(1 << FLS((tmp_mask >> 2) & 3));
+	blk_len_sb_alloc = (uint8_t)(0x10 << FLS(tmp_mask >> 4) |
+	    selected_bands << 2 | 1 << FLS(tmp_mask & 3));
 
-	blk_len_sb_alloc = (uint8_t)(*blocks << 4 | *bands << 2 |
-	    *alloc_method);
-
-	tmp_mask = availConfig & blk_len_sb_alloc;
-	*blocks = (uint8_t)(1 << FLS(tmp_mask >> 4));
-	*bands = (uint8_t)(1 << FLS((tmp_mask >> 2) & 3));
-	*alloc_method = (uint8_t)(1 << FLS(tmp_mask & 3));
-
-	blk_len_sb_alloc = (uint8_t)(*blocks << 4 | *bands << 2 |
-	    *alloc_method);
-
-	if ((availConfig & blk_len_sb_alloc) != blk_len_sb_alloc)
-		goto auto_config_failed;
-	
-	if (*alloc_method == ALLOC_SNR)
+	supBitpoolMin = sbc[2];
+	supBitpoolMax = sbc[3];
+	if ((blk_len_sb_alloc & 3) == ALLOC_SNR)
 		supBitpoolMax &= (uint8_t)~1;
-
-	if (*mode == MODE_DUAL || *mode == MODE_MONO)
+	if (selected_mode == MODE_DUAL || selected_mode == MODE_MONO)
 		supBitpoolMax /= 2;
-
-	if (*bands == BANDS_4)
+	if (selected_bands == BANDS_4)
 		supBitpoolMax /= 2;
-
 	if (supBitpoolMax > *bitpool)
 		supBitpoolMax = *bitpool;
-	else
-		*bitpool = supBitpoolMax;
+	if (supBitpoolMax < supBitpoolMin || supBitpoolMax < MIN_BITPOOL)
+		return EINVAL;
 
 	uint8_t config[] = {mediaTransport, 0x0, mediaCodec, 0x6,
 	    mediaTypeAudio, SBC_CODEC_ID, freqmode, blk_len_sb_alloc,
 	    supBitpoolMin, supBitpoolMax};
 
 	if (avdtpSetConfiguration(fd, fd, sep, config, sizeof(config),
-	    srcsep) == 0)
+	    srcsep) == 0) {
+		*freq = freqmode >> 4;
+		*mode = selected_mode;
+		*blocks = blk_len_sb_alloc >> 4;
+		*bands = selected_bands;
+		*alloc_method = blk_len_sb_alloc & 3;
+		*bitpool = supBitpoolMax;
 		return 0;
+	}
 
-auto_config_failed:
 	return EINVAL;
 }
