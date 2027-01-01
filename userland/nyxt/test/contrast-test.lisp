@@ -51,7 +51,7 @@
   (report "state ~a"
           (njson:encode (nyxt/renderer/gecko::call* :state)))
   (report "last input ~a"
-          (let ((input nyxt/renderer/gecko::*last-input*))
+          (let ((input (second (first nyxt/renderer/gecko::*recent-inputs*))))
             (and input (njson:encode input))))
   (report "handles ~a"
           (let ((entries '()))
