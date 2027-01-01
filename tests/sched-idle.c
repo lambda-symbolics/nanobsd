@@ -50,5 +50,21 @@ int main(void)
 	ticks += skim_interval;
 	sched_idle();
 	assert(caught == &cpu[1]);
+
+	/* A deadline just after wrap must still throttle the next attempt. */
+	ticks = cpu[0].ci_schedstate.spc_nextskim = UINT32_MAX - 4;
+	sched_idle();
+	caught = NULL;
+	ticks++;
+	sched_idle();
+	assert(caught == NULL);
+	ticks += skim_interval - 1;
+	sched_idle();
+	assert(caught == &cpu[1]);
+	/* A missed deadline before wrap must not block a new search. */
+	cpu[0].ci_schedstate.spc_nextskim = UINT32_MAX - 1;
+	caught = NULL;
+	sched_idle();
+	assert(caught == &cpu[1]);
 	return 0;
 }

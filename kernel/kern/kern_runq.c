@@ -1088,6 +1088,7 @@ sched_idle(void)
 	struct cpu_info *ci, *inner, *outer, *first, *tci, *mci;
 	struct schedstate_percpu *spc, *tspc;
 	struct lwp *l;
+	unsigned int now;
 
 	ci = curcpu();
 	spc = &ci->ci_schedstate;
@@ -1136,10 +1137,12 @@ sched_idle(void)
 	 * XXX Should probably look at 2nd class CPUs first, but they will
 	 * shed jobs via preempt() anyway.
 	 */
-	if (spc->spc_nextskim > getticks()) {
+	/* Compare the short deadline modulo the hardclock tick counter. */
+	now = getticks();
+	if ((int)(spc->spc_nextskim - now) > 0) {
 		return;
 	}
-	spc->spc_nextskim = getticks() + mstohz(skim_interval);
+	spc->spc_nextskim = now + mstohz(skim_interval);
 
 	/* In the outer loop scroll through all CPU packages, starting here. */
 	first = ci->ci_package1st;
