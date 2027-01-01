@@ -189,9 +189,9 @@ struct callout_cpu {
 	 * LISPBSD: the earliest wheel expiry the tickless idle must honour
 	 * (non-deferrable callouts), cached so callout_next_ticks() does not
 	 * walk all BUCKETS on every idle entry.  Under cc_lock, update
-	 * the cache on insertion if the new deadline is earlier.  After
-	 * removal the cached deadline may be early.  Rescan at expiry or
-	 * if the deferrable policy changes.
+	 * the cache on insertion if the new deadline is earlier. Rescan
+	 * after expiry, cancellation or postponement of the cached time,
+	 * or if the deferrable policy changes.
 	 */
 	u_int		cc_next_gen;	/* callout_next_gen when computed; 0 = never */
 	bool		cc_next_none;	/* no honoured callout in the wheel */
@@ -469,6 +469,15 @@ lpsched_coalesce(const callout_impl_t *c, int to_ticks, int now)
 
 static inline bool callout_next_honoured(const callout_impl_t *);
 
+/* Don't wake at a cancelled deadline. Equal deadlines may share a slot. */
+static inline void
+callout_next_forget(const callout_impl_t *c)
+{
+	struct callout_cpu *cc = c->c_cpu;
+
+	if (!cc->cc_next_none && cc->cc_next_time == c->c_time)
+		cc->cc_next_gen = 0;
+}
 /*
  * A remote CPU can shorten the deadline after the idle CPU has checked
  * the wheel.  Publish the proposed sleep and check it under cc_lock.
@@ -525,6 +534,9 @@ callout_schedule_locked(callout_impl_t *c, kmutex_t *lock, int to_ticks)
 			CIRCQ_REMOVE(&c->c_list);
 			CIRCQ_INSERT(&c->c_list, &occ->cc_todo);
 			callout_wake_earlier(occ, c);
+		} else if (old_time != c->c_time && !occ->cc_next_none &&
+		    occ->cc_next_time == old_time) {
+			occ->cc_next_gen = 0;
 		}
 		mutex_spin_exit(lock);
 		return;
@@ -592,6 +604,15 @@ callout_schedule(callout_t *cs, int to_ticks)
 	callout_schedule_locked(c, lock, to_ticks);
 }
 
+static inline void
+callout_cancel_pending(callout_impl_t *c)
+{
+
+	if ((c->c_flags & CALLOUT_PENDING) != 0) {
+		callout_next_forget(c);
+		CIRCQ_REMOVE(&c->c_list);
+	}
+}
 /*
  * callout_stop:
  *
@@ -610,8 +631,7 @@ callout_stop(callout_t *cs)
 
 	lock = callout_lock(c);
 
-	if ((c->c_flags & CALLOUT_PENDING) != 0)
-		CIRCQ_REMOVE(&c->c_list);
+	callout_cancel_pending(c);
 	expired = ((c->c_flags & CALLOUT_FIRED) != 0);
 	c->c_flags &= ~(CALLOUT_PENDING|CALLOUT_FIRED);
 
@@ -647,8 +667,7 @@ callout_halt(callout_t *cs, void *interlock)
 	lock = callout_lock(c);
 	SDT_PROBE4(sdt, kernel, callout, halt,
 	    c, c->c_func, c->c_arg, c->c_flags);
-	if ((c->c_flags & CALLOUT_PENDING) != 0)
-		CIRCQ_REMOVE(&c->c_list);
+	callout_cancel_pending(c);
 	c->c_flags &= ~(CALLOUT_PENDING|CALLOUT_FIRED);
 	if (__predict_false(callout_running_somewhere_else(c, c->c_cpu))) {
 		callout_wait(c, interlock, lock);
@@ -718,8 +737,7 @@ callout_wait(callout_impl_t *c, void *interlock, kmutex_t *lock)
 		 * themselves so put a stop to it again if needed.
 		 */
 		lock = callout_lock(c);
-		if ((c->c_flags & CALLOUT_PENDING) != 0)
-			CIRCQ_REMOVE(&c->c_list);
+		callout_cancel_pending(c);
 		c->c_flags &= ~(CALLOUT_PENDING|CALLOUT_FIRED);
 	}
 
@@ -880,6 +898,9 @@ callout_hardclock(void)
 
 	cc->cc_idle_ticks = 0;
 	ticks = ++cc->cc_ticks;
+	/* A busy CPU may not recheck the cache for half a tick wrap. */
+	if (!cc->cc_next_none && ticks == cc->cc_next_time)
+		cc->cc_next_gen = 0;
 
 	MOVEBUCKET(cc, 0, ticks);
 	if (MASKWHEEL(0, ticks) == 0) {
@@ -1024,14 +1045,19 @@ callout_setdeferrable(callout_t *cs, bool deferrable)
 
 	KASSERT(c->c_magic == CALLOUT_MAGIC);
 	lock = callout_lock(c);
-	if (deferrable)
-		c->c_flags |= CALLOUT_DEFERRABLE;
-	else {
-		c->c_flags &= ~CALLOUT_DEFERRABLE;
-		/* It now counts: let its CPU's cache see it. */
-		c->c_cpu->cc_next_gen = 0;
-		if ((c->c_flags & CALLOUT_PENDING) != 0)
-			callout_wake_earlier(c->c_cpu, c);
+	if (deferrable != ((c->c_flags & CALLOUT_DEFERRABLE) != 0)) {
+		if (deferrable)
+			c->c_flags |= CALLOUT_DEFERRABLE;
+		else
+			c->c_flags &= ~CALLOUT_DEFERRABLE;
+		if ((c->c_flags & CALLOUT_PENDING) != 0) {
+			if (deferrable) {
+				callout_next_forget(c);
+			} else {
+				c->c_cpu->cc_next_gen = 0;
+				callout_wake_earlier(c->c_cpu, c);
+			}
+		}
 	}
 	mutex_spin_exit(lock);
 }
