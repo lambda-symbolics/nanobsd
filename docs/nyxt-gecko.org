@@ -89,6 +89,52 @@ went to the page. The bridge now skips both functions if a Nyxt view, such as
 the prompt, has the focus. Nyxt focuses a page itself if the page must have
 the keyboard. =userland/nyxt/test/run-switch-test.sh= tests this.
 
+** Keys in the status bar and the message bar
+
+On 2027-01-01, C-t made Firefox tabs that Nyxt did not show, and C-l did
+nothing. The keyboard focus was in the message bar. Nyxt looks up a key in
+the modes of the view that has the focus. The status bar and the message bar
+only have =focus-move-mode=, so C-t and C-l were not bound there. Nyxt did not
+consume these keys, so Firefox ran its own shortcuts. C-t opened a Firefox tab
+with =about:newtab=, and C-l focused the hidden address bar of Firefox.
+
+The keyboard got into these views in three ways:
+
+- Nyxt 5.4 binds Shift and an arrow key in pages to move the focus to the
+  next view. Shift+Down twice goes from the page to the status bar and then
+  to the message bar. These keys also did not select text in inputs.
+- A click on the status bar or the message bar gives the view the focus.
+- Tab after the last link of a page moves the focus into the next browser
+  element. The next browser element is the hidden prompt view.
+
+The fork changes these things (2027-01-01):
+
+- Pages move the focus on C-M-left, C-M-right, C-M-up and C-M-down. These
+  keys also move the focus in the other views. Shift and an arrow key select
+  text in pages again.
+- In the status bar and the message bar, a key that the view does not bind
+  is looked up in the modes of the page of the window
+  (=key-fallback-buffer= in =source/input.lisp=). C-l and C-t then work after
+  a click on a bar.
+- The Nyxt views have =tabindex= -1, so Tab does not move the focus into
+  them.
+- The bridge disables the Firefox keys of =mainKeyset= that open, close or
+  select tabs and windows, or that show hidden parts of Firefox. The keys for
+  editing, finding, stopping, reloading, zooming, going back and forward,
+  fullscreen, saving, printing, muting, reader view, picture-in-picture, text
+  direction and page information are kept. Nyxt binds most of these keys
+  itself.
+- If Firefox selects a tab itself, for example the tab of a link with
+  =target="_blank"=, the bridge sends the event =tab-selected=. Nyxt then
+  shows the buffer of that tab. Before, Nyxt kept the old buffer in the status
+  bar while Firefox showed the new tab.
+
+=*recent-inputs*= in =source/renderer/gecko.lisp= contains the last 32 key
+and button requests, with the time and the answer of Nyxt. It can be read
+over MCP if a key does not act.
+
+=userland/nyxt/test/run-focus-test.sh= tests all of the cases above.
+
 * Nyxt URL schemes
 
 Nyxt pages use the =nyxt=, =nyxt-resource= and =lisp= schemes. Top-level
