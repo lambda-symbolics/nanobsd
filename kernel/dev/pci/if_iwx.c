@@ -4881,10 +4881,11 @@ iwx_clear_reorder_buffer(struct iwx_softc *sc, struct iwx_rxba_data *rxba)
 }
 
 static void
-iwx_session_timer_arm(struct iwx_rxba_data *rxba)
+iwx_session_timer_arm(struct iwx_rxba_data *rxba, uint32_t usec)
 {
+	/* Round up to the inactivity deadline, including fractional ticks. */
 	callout_schedule(&rxba->session_timer,
-	    MAX(1, mstohz(rxba->timeout / 1000)));
+	    howmany((uint64_t)usec * hz, 1000000));
 }
 
 /*
@@ -4909,11 +4910,15 @@ iwx_rx_ba_session_expired(void *arg)
 		timeout.tv_sec = (2 * rxba->timeout) / 1000000;
 		timeout.tv_usec = (2 * rxba->timeout) % 1000000;
 		timeradd(&rxba->last_rx, &timeout, &expiry);
-		if (timercmp(&now, &expiry, <))
-			iwx_session_timer_arm(rxba);
-		else
+		if (timercmp(&now, &expiry, <)) {
+			/* Traffic since the last check moved the deadline. */
+			timersub(&expiry, &now, &timeout);
+			iwx_session_timer_arm(rxba,
+			    timeout.tv_sec * 1000000 + timeout.tv_usec);
+		} else {
 			ieee80211_delba_request(ic, ic->ic_bss,
 			    39 /* timeout */, rxba->tid);
+		}
 	}
 	splx(s);
 }
@@ -5299,7 +5304,7 @@ iwx_sta_rx_agg(struct iwx_softc *sc, struct ieee80211_node *ni, uint8_t tid,
 		iwx_init_reorder_buffer(rxba, ssn, winsize);
 		rxba->baid = baid;
 		if (timeout_usec != 0)
-			iwx_session_timer_arm(rxba);
+			iwx_session_timer_arm(rxba, 2 * timeout_usec);
 		sc->sc_rx_ba_sessions++;
 		sc->sc_ht_stats.hs_addba++;
 		ieee80211_addba_req_accept(ic, ni, tid);
