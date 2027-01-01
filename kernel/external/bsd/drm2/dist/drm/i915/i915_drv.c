@@ -2621,6 +2621,9 @@ i915_lispbsd_rpm_suspend(struct drm_device *dev)
 	intel_hpd_cancel_work(dev_priv);
 	intel_fbdev_set_suspend(dev, FBINFO_STATE_SUSPENDED, true);
 
+	/* This manual suspend bypasses the autosuspend wakeref check.
+	 * Release pending display domains while MMIO is still available. */
+	intel_display_power_flush_work(dev_priv);
 	i915_gem_runtime_suspend(dev_priv);
 	intel_gt_runtime_suspend(&dev_priv->gt);
 	intel_runtime_pm_disable_interrupts(dev_priv);
