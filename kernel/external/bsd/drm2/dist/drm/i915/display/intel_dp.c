@@ -7266,25 +7266,27 @@ void intel_edp_drrs_invalidate(struct drm_i915_private *dev_priv,
 	if (dev_priv->drrs.type == DRRS_NOT_SUPPORTED)
 		return;
 
-	cancel_delayed_work(&dev_priv->drrs.work);
-
 	mutex_lock(&dev_priv->drrs.mutex);
-	if (!dev_priv->drrs.dp) {
-		mutex_unlock(&dev_priv->drrs.mutex);
-		return;
-	}
+	if (!dev_priv->drrs.dp)
+		goto unlock;
 
 	crtc = dp_to_dig_port(dev_priv->drrs.dp)->base.base.crtc;
 	pipe = to_intel_crtc(crtc)->pipe;
 
 	frontbuffer_bits &= INTEL_FRONTBUFFER_ALL_MASK(pipe);
+	/* Activity on another pipe must not cancel the panel idle timer. */
+	if (!frontbuffer_bits)
+		goto unlock;
+
+	cancel_delayed_work(&dev_priv->drrs.work);
 	dev_priv->drrs.busy_frontbuffer_bits |= frontbuffer_bits;
 
 	/* invalidate means busy screen hence upclock */
-	if (frontbuffer_bits && dev_priv->drrs.refresh_rate_type == DRRS_LOW_RR)
+	if (dev_priv->drrs.refresh_rate_type == DRRS_LOW_RR)
 		intel_dp_set_drrs_state(dev_priv, to_intel_crtc(crtc)->config,
 			dev_priv->drrs.dp->attached_connector->panel.fixed_mode->vrefresh);
 
+unlock:
 	mutex_unlock(&dev_priv->drrs.mutex);
 }
 
@@ -7309,22 +7311,22 @@ void intel_edp_drrs_flush(struct drm_i915_private *dev_priv,
 	if (dev_priv->drrs.type == DRRS_NOT_SUPPORTED)
 		return;
 
-	cancel_delayed_work(&dev_priv->drrs.work);
-
 	mutex_lock(&dev_priv->drrs.mutex);
-	if (!dev_priv->drrs.dp) {
-		mutex_unlock(&dev_priv->drrs.mutex);
-		return;
-	}
+	if (!dev_priv->drrs.dp)
+		goto unlock;
 
 	crtc = dp_to_dig_port(dev_priv->drrs.dp)->base.base.crtc;
 	pipe = to_intel_crtc(crtc)->pipe;
 
 	frontbuffer_bits &= INTEL_FRONTBUFFER_ALL_MASK(pipe);
+	if (!frontbuffer_bits)
+		goto unlock;
+
+	cancel_delayed_work(&dev_priv->drrs.work);
 	dev_priv->drrs.busy_frontbuffer_bits &= ~frontbuffer_bits;
 
 	/* flush means busy screen hence upclock */
-	if (frontbuffer_bits && dev_priv->drrs.refresh_rate_type == DRRS_LOW_RR)
+	if (dev_priv->drrs.refresh_rate_type == DRRS_LOW_RR)
 		intel_dp_set_drrs_state(dev_priv, to_intel_crtc(crtc)->config,
 				dev_priv->drrs.dp->attached_connector->panel.fixed_mode->vrefresh);
 
@@ -7332,9 +7334,11 @@ void intel_edp_drrs_flush(struct drm_i915_private *dev_priv,
 	 * flush also means no more activity hence schedule downclock, if all
 	 * other fbs are quiescent too
 	 */
-	if (!dev_priv->drrs.busy_frontbuffer_bits)
+	if (!dev_priv->drrs.busy_frontbuffer_bits &&
+	    i915_modparams.lispbsd_idle_drrs)
 		schedule_delayed_work(&dev_priv->drrs.work,
 				msecs_to_jiffies(1000));
+unlock:
 	mutex_unlock(&dev_priv->drrs.mutex);
 }
 
