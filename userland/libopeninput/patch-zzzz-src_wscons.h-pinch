@@ -1,0 +1,23 @@
+$NetBSD$
+
+Store the state of a pinch.  See patch-zzzz-src_wscons.c-pinch.
+
+--- src/wscons.h.orig
++++ src/wscons.h
+@@ -32,6 +32,16 @@
+ 	} pointer;
+ 	/* Nonzero if the precision scroll events are finger scrolling. */
+ 	int finger_scroll;
++	/* The pinch built from the WSCONS_EVENT_PINCH_* events. */
++	struct {
++		int active;		/* a pinch has begun and not ended */
++		int fingers;		/* the number of fingers */
++		int span_x, span_y;	/* the last span of the fingers */
++		int dx, dy;		/* the motion of the current group */
++		double distance;	/* the span length at the begin */
++		double angle;		/* the span angle at the last event */
++		double scale;		/* the scale of the last update */
++	} pinch;
+ };
+ 
+ struct udev_input {

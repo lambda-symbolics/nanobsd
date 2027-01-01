@@ -1,0 +1,88 @@
+$NetBSD$
+
+Report the gesture capability for touchpads, which are the devices with
+finger scrolling.  gesture_notify() drops the gestures of devices without
+the capability.  The gesture accessors return the stored values, so they
+do not print a stub message, which would be printed for every update.
+
+--- src/libinput_openbsd.c.orig
++++ src/libinput_openbsd.c
+@@ -1040,7 +1040,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_HOLD_BEGIN,
+ 			   LIBINPUT_EVENT_GESTURE_HOLD_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->finger_count;
+ }
+ 
+@@ -1054,7 +1053,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_END,
+ 			   LIBINPUT_EVENT_GESTURE_HOLD_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->cancelled;
+ }
+ 
+@@ -1071,7 +1069,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_UPDATE,
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->delta.x;
+ }
+ 
+@@ -1088,7 +1085,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_UPDATE,
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->delta.y;
+ }
+ 
+@@ -1105,7 +1101,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_UPDATE,
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->delta_unaccel.x;
+ }
+ 
+@@ -1122,7 +1117,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_UPDATE,
+ 			   LIBINPUT_EVENT_GESTURE_SWIPE_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->delta_unaccel.y;
+ }
+ 
+@@ -1136,7 +1130,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_PINCH_UPDATE,
+ 			   LIBINPUT_EVENT_GESTURE_PINCH_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->scale;
+ }
+ 
+@@ -1150,7 +1143,6 @@
+ 			   LIBINPUT_EVENT_GESTURE_PINCH_UPDATE,
+ 			   LIBINPUT_EVENT_GESTURE_PINCH_END);
+ 
+-	fprintf(stderr, "%s: partial stub\n", __func__);
+ 	return event->angle;
+ }
+ 
+@@ -3348,7 +3340,13 @@
+ libinput_device_has_capability(struct libinput_device *device,
+ 			       enum libinput_device_capability capability)
+ {
+-	return (wscons_device(device)->capability == capability);
++	struct wscons_device *dev = wscons_device(device);
++
++	/* Touchpads, which have finger scrolling, also have gestures. */
++	if (capability == LIBINPUT_DEVICE_CAP_GESTURE)
++		return dev->capability == LIBINPUT_DEVICE_CAP_POINTER &&
++		    dev->finger_scroll;
++	return (dev->capability == capability);
+ }
+ 
+ LIBINPUT_EXPORT int

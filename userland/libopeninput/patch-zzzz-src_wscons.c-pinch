@@ -1,0 +1,159 @@
+$NetBSD$
+
+Turn the WSCONS_EVENT_PINCH_* events of imt(4) into libinput pinch
+gestures.  The values of a group are stored until the last event of the
+group.  The scale is the span length divided by the span length at the
+begin, and the motion gets the acceleration of the pointer, as in libinput.
+
+--- src/wscons.c.orig
++++ src/wscons.c
+@@ -27,6 +27,7 @@
+ #include <fcntl.h>
+ #include <stdarg.h>
+ #include <stdint.h>
++#include <math.h>
+ #include <string.h>
+ #include <time.h>
+ 
+@@ -236,6 +237,106 @@
+ 	}
+ }
+ 
++#ifdef WSCONS_EVENT_PINCH_BEGIN
++/*
++ * Return the angle of the span SX, SY of a pinch in degrees.  The span
++ * has the Y axis of wsmouse, which grows upward.  The angle has the Y axis
++ * of libinput, which grows downward.
++ */
++static double
++wscons_pinch_angle(int sx, int sy)
++{
++	return atan2(-(double)sy, (double)sx) * 180.0 / M_PI;
++}
++
++/*
++ * Begin a pinch of FINGERS fingers at TIME.  The span of the fingers was
++ * set by the events before.  A pinch that did not end is ended first.
++ */
++static void
++wscons_pinch_begin(struct libinput_device *device, uint64_t time,
++    int fingers)
++{
++	struct wscons_device *dev = wscons_device(device);
++	const struct normalized_coords zero = { 0.0, 0.0 };
++
++	if (dev->pinch.active)
++		gesture_notify_pinch_end(device, time, dev->pinch.fingers,
++		    dev->pinch.scale, false);
++	dev->pinch.active = 1;
++	dev->pinch.fingers = fingers;
++	dev->pinch.distance = hypot(dev->pinch.span_x, dev->pinch.span_y);
++	if (dev->pinch.distance < 1.0)
++		dev->pinch.distance = 1.0;
++	dev->pinch.angle = wscons_pinch_angle(dev->pinch.span_x,
++	    dev->pinch.span_y);
++	dev->pinch.scale = 1.0;
++	dev->pinch.dx = dev->pinch.dy = 0;
++	gesture_notify_pinch(device, time, LIBINPUT_EVENT_GESTURE_PINCH_BEGIN,
++	    fingers, &zero, &zero, 1.0, 0.0);
++}
++
++/*
++ * Post a pinch update at TIME from the motion and the span of the current
++ * group.  The scale is the span length divided by the span length at the
++ * begin.  The motion gets the acceleration of the pointer, as in libinput.
++ * No update is posted if nothing changed.
++ */
++static void
++wscons_pinch_update(struct libinput_device *device, uint64_t time)
++{
++	struct wscons_device *dev = wscons_device(device);
++	struct device_float_coords raw;
++	struct normalized_coords delta, unaccel;
++	double scale, angle, angle_delta;
++
++	raw.x = dev->pinch.dx;
++	raw.y = -dev->pinch.dy;
++	dev->pinch.dx = dev->pinch.dy = 0;
++	if (!dev->pinch.active)
++		return;
++
++	scale = hypot(dev->pinch.span_x, dev->pinch.span_y) /
++	    dev->pinch.distance;
++	angle = wscons_pinch_angle(dev->pinch.span_x, dev->pinch.span_y);
++	angle_delta = angle - dev->pinch.angle;
++	dev->pinch.angle = angle;
++	if (angle_delta > 180.0)
++		angle_delta -= 360.0;
++	else if (angle_delta < -180.0)
++		angle_delta += 360.0;
++
++	if (dev->pointer.filter) {
++		delta = filter_dispatch(dev->pointer.filter, &raw, device,
++		    time);
++	} else {
++		delta.x = raw.x;
++		delta.y = raw.y;
++	}
++	unaccel.x = raw.x;
++	unaccel.y = raw.y;
++	if (raw.x == 0.0 && raw.y == 0.0 && scale == dev->pinch.scale &&
++	    angle_delta == 0.0)
++		return;
++	gesture_notify_pinch(device, time, LIBINPUT_EVENT_GESTURE_PINCH_UPDATE,
++	    dev->pinch.fingers, &delta, &unaccel, scale, angle_delta);
++	dev->pinch.scale = scale;
++}
++
++/* End the pinch at TIME if one has begun. */
++static void
++wscons_pinch_end(struct libinput_device *device, uint64_t time)
++{
++	struct wscons_device *dev = wscons_device(device);
++
++	if (!dev->pinch.active)
++		return;
++	dev->pinch.active = 0;
++	gesture_notify_pinch_end(device, time, dev->pinch.fingers,
++	    dev->pinch.scale, false);
++}
++#endif
++
+ static void
+ wscons_process(struct libinput_device *device, struct wscons_event *wsevent)
+ {
+@@ -381,6 +482,34 @@
+ 		break;
+ #endif
+ 
++#ifdef WSCONS_EVENT_PINCH_BEGIN
++	/*
++	 * The pinch events of imt(4) come in groups.  The values are stored
++	 * until the last event of a group.  wsconsio.h describes the groups.
++	 */
++	case WSCONS_EVENT_PINCH_DELTA_X:
++		dev->pinch.dx += wsevent->value;
++		break;
++	case WSCONS_EVENT_PINCH_DELTA_Y:
++		dev->pinch.dy += wsevent->value;
++		break;
++	case WSCONS_EVENT_PINCH_SPAN_X:
++		dev->pinch.span_x = wsevent->value;
++		break;
++	case WSCONS_EVENT_PINCH_SPAN_Y:
++		dev->pinch.span_y = wsevent->value;
++		break;
++	case WSCONS_EVENT_PINCH_BEGIN:
++		wscons_pinch_begin(device, time, wsevent->value);
++		break;
++	case WSCONS_EVENT_PINCH_UPDATE:
++		wscons_pinch_update(device, time);
++		break;
++	case WSCONS_EVENT_PINCH_END:
++		wscons_pinch_end(device, time);
++		break;
++#endif
++
+ 	case WSCONS_EVENT_MOUSE_ABSOLUTE_Z:
+ 	case WSCONS_EVENT_MOUSE_ABSOLUTE_W:
+ #ifdef WSCONS_EVENT_TOUCH_WIDTH
