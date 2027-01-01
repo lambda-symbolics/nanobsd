@@ -10169,13 +10169,18 @@ iwx_allow_mcast(struct iwx_softc *sc)
 	struct ifnet *ifp = IC2IFP(ic);
 	struct ethercom *ec = &sc->sc_ec;
 	struct iwx_node *in = (void *)ic->ic_bss;
-	struct iwx_mcast_filter_cmd *cmd;
+	struct {
+		struct iwx_mcast_filter_cmd cmd;
+		uint8_t addrs[IWX_MCAST_MAX_ADDRS][ETHER_ADDR_LEN];
+	} filter = { 0 };
+	struct iwx_mcast_filter_cmd *cmd = &filter.cmd;
 	struct ether_multistep step;
 	struct ether_multi *enm;
-	uint8_t addrs[IWX_MCAST_MAX_ADDRS][ETHER_ADDR_LEN];
 	size_t size;
 	int count, err, pass_all;
 
+	/* Fill the padded command directly. iwx_send_cmd copies it. */
+	CTASSERT(sizeof(filter) % 4 == 0);
 	count = 0;
 	pass_all = !iwx_mcast_filter ||
 	    (ifp->if_flags & (IFF_ALLMULTI | IFF_PROMISC)) != 0;
@@ -10189,7 +10194,7 @@ iwx_allow_mcast(struct iwx_softc *sc)
 				pass_all = 1;
 				break;
 			}
-			memcpy(addrs[count++], enm->enm_addrlo,
+			memcpy(filter.addrs[count++], enm->enm_addrlo,
 			    ETHER_ADDR_LEN);
 			ETHER_NEXT_MULTI(step, enm);
 		}
@@ -10197,36 +10202,30 @@ iwx_allow_mcast(struct iwx_softc *sc)
 	}
 	if (pass_all)
 		count = 0;
-	sc->sc_mcast_count = count;
-	sc->sc_mcast_pass_all = pass_all;
 
 	/* The address list is padded to a multiple of four bytes. */
 	size = roundup(sizeof(*cmd) + count * ETHER_ADDR_LEN, 4);
-	cmd = kmem_intr_zalloc(size, KM_NOSLEEP);
-	if (cmd == NULL)
-		return ENOMEM;
 	cmd->filter_own = 1;
 	cmd->port_id = 0;
 	cmd->count = count;
 	cmd->pass_all = pass_all;
 	IEEE80211_ADDR_COPY(cmd->bssid, in->in_macaddr);
-	if (count > 0)
-		memcpy(cmd->addr_list, addrs, count * ETHER_ADDR_LEN);
 
 	err = iwx_send_cmd_pdu(sc, IWX_MCAST_FILTER_CMD,
-	    0, size, cmd);
+	    0, size, &filter);
 	if (err != 0 && !pass_all) {
 		/* Pass all multicast if the firmware refuses the list. */
 		printf("%s: multicast filter of %d groups refused (error %d)\n",
 		    DEVNAME(sc), count, err);
 		cmd->count = 0;
 		cmd->pass_all = 1;
-		sc->sc_mcast_count = 0;
-		sc->sc_mcast_pass_all = 1;
 		err = iwx_send_cmd_pdu(sc, IWX_MCAST_FILTER_CMD, 0,
-		    roundup(sizeof(*cmd), 4), cmd);
+		    roundup(sizeof(*cmd), 4), &filter);
 	}
-	kmem_intr_free(cmd, size);
+	if (err == 0) {
+		sc->sc_mcast_count = cmd->count;
+		sc->sc_mcast_pass_all = cmd->pass_all;
+	}
 	return err;
 }
 
