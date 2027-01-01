@@ -1608,6 +1608,10 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 	case UE_BULK:
 		ret = 0;
 		bx = &vs->vs_xfer.bulk;
+		if (bx->bx_pipe != NULL)
+			return EBUSY;
+		if (vs->vs_max_payload_size == 0)
+			return EINVAL;
 
 		err = usbd_open_pipe(vs->vs_iface, bx->bx_endpt, 0,
 		    &bx->bx_pipe);
@@ -1622,6 +1626,7 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 		    0, 0, &bx->bx_xfer);
 		if (error) {
 			DPRINTF(("uvideo: couldn't allocate xfer\n"));
+			uvideo_stream_stop_xfer(vs);
 			return error;
 		}
 		DPRINTF(("uvideo: xfer %p\n", bx->bx_xfer));
@@ -1641,6 +1646,7 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 				bx->bx_running = false;
 				bx->bx_thread = NULL;
 				mutex_exit(&bx->bx_lock);
+				uvideo_stream_stop_xfer(vs);
 				return ret;
 			}
 		} else
@@ -1653,6 +1659,8 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 		return 0;
 	case UE_ISOCHRONOUS:
 		ix = &vs->vs_xfer.isoc;
+		if (ix->ix_pipe != NULL)
+			return EBUSY;
 
 		/*
 		 * Choose an alternate interface most suitable for
@@ -1674,7 +1682,8 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 			 * alternate interface...
 			 */
 
-			if (alt_maybe->max_packet_size > vs->vs_max_payload_size)
+			if (alt_maybe->max_packet_size == 0 ||
+			    alt_maybe->max_packet_size > vs->vs_max_payload_size)
 				continue;
 
 			if (alt == NULL ||
@@ -1693,6 +1702,9 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 			     "%d wMaxPacketSize=%d bInterval=%d\n",
 			     alt->altno, alt->max_packet_size, alt->interval));
 
+		vframe_len = vs->vs_current_format.sample_size;
+		if (vframe_len == 0)
+			return EINVAL;
 		err = usbd_set_interface(vs->vs_iface, alt->altno);
 		if (err != USBD_NORMAL_COMPLETION) {
 			DPRINTF(("uvideo_stream_start_xfer: "
@@ -1702,9 +1714,9 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 		}
 
 		/* TODO: "packet" not same as frame */
-		vframe_len = vs->vs_current_format.sample_size;
 		uframe_len = alt->max_packet_size;
-		nframes = (vframe_len + uframe_len - 1) / uframe_len;
+		nframes = uimin(UVIDEO_NFRAMES_MAX,
+		    1 + (vframe_len - 1) / uframe_len);
 		nframes = (nframes + 7) & ~7; /*round up for ehci inefficiency*/
 		nframes = uimin(UVIDEO_NFRAMES_MAX, nframes);
 		DPRINTF(("uvideo_stream_start_xfer: nframes=%d\n", nframes));
@@ -1723,6 +1735,7 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 		if (err != USBD_NORMAL_COMPLETION) {
 			DPRINTF(("uvideo: error opening pipe: %s (%d)\n",
 				 usbd_errstr(err), err));
+			uvideo_stream_stop_xfer(vs);
 			return EIO;
 		}
 
@@ -1734,13 +1747,18 @@ uvideo_stream_start_xfer(struct uvideo_stream *vs)
 			if (error) {
 				DPRINTF(("uvideo: "
 				    "couldn't allocate xfer (%d)\n", error));
+				uvideo_stream_stop_xfer(vs);
 				return error;
 			}
 
 			isoc->i_buf = usbd_get_buffer(isoc->i_xfer);
 		}
 
-		uvideo_stream_recv_isoc_start(vs);
+		err = uvideo_stream_recv_isoc_start(vs);
+		if (err != USBD_NORMAL_COMPLETION) {
+			uvideo_stream_stop_xfer(vs);
+			return EIO;
+		}
 
 		return 0;
 	default:
@@ -1858,8 +1876,12 @@ uvideo_stream_recv_isoc_start(struct uvideo_stream *vs)
 {
 	int i;
 
-	for (i = 0; i < UVIDEO_NXFERS; i++)
-		uvideo_stream_recv_isoc_start1(&vs->vs_xfer.isoc.ix_i[i]);
+	for (i = 0; i < UVIDEO_NXFERS; i++) {
+		usbd_status err =
+		    uvideo_stream_recv_isoc_start1(&vs->vs_xfer.isoc.ix_i[i]);
+		if (err != USBD_IN_PROGRESS)
+			return err;
+	}
 
 	return USBD_NORMAL_COMPLETION;
 }
