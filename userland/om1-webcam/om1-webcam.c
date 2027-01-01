@@ -297,6 +297,7 @@ main(int argc, char **argv)
 	pthread_t evt;
 	unsigned char *frame;
 	int ch, fd, rc, n, lvon = 0;
+	int status = 0;
 	unsigned frames = 0, dropped = 0;
 	uint32_t p1 = 1;
 
@@ -349,16 +350,32 @@ main(int argc, char **argv)
 		uint32_t ms = 1000;
 
 		/* Nobody watching: live view off, sleep until a reader streams. */
-		if (ioctl(fd, VCAMIOCGSTATE, &st) == 0 && !st.streaming) {
+		if (ioctl(fd, VCAMIOCGSTATE, &st) < 0) {
+			if (errno == EINTR)
+				continue;
+			warn("VCAMIOCGSTATE");
+			status = 1;
+			break;
+		}
+		if (!st.streaming) {
 			if (lvon) { camera_liveview(0, lv); lvon = 0; if (verbose) warnx("no reader: live view off"); }
-			ioctl(fd, VCAMIOCWAIT, &ms);
+			if (ioctl(fd, VCAMIOCWAIT, &ms) < 0 && errno != EINTR &&
+			    errno != EWOULDBLOCK) {
+				warn("VCAMIOCWAIT");
+				status = 1;
+				break;
+			}
 			continue;
 		}
 		if (!lvon) { camera_liveview(1, lv); lvon = 1; if (verbose) warnx("reader: live view on"); }
 		rc = ptp(OC_GetLiveView, 1, &p1, NULL, 0, frame, vf.maxsize, &n);
 		if (rc != 0x2001) { if (!running) break; usleep(50000); continue; }
 		if (n > 1024 && frame[0] == 0xff && frame[1] == 0xd8) {
-			if (write(fd, frame, n) < 0) dropped++; else frames++;
+			if (write(fd, frame, n) != n) {
+				dropped++;
+				continue;
+			}
+			frames++;
 			if (verbose && frames % 200 == 0) warnx("%u frames", frames);
 		} else
 			usleep(5000);
@@ -372,5 +389,5 @@ main(int argc, char **argv)
 	libusb_close(dev);
 	libusb_exit(NULL);
 	close(fd);
-	return 0;
+	return status;
 }
