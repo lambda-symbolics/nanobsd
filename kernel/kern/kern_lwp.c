@@ -433,8 +433,8 @@ lwp_dtor(void *arg, void *obj)
  * Must be called with p_lock held, and the LWP locked.  Will unlock the
  * LWP before return.
  */
-int
-lwp_suspend(struct lwp *curl, struct lwp *t)
+static int
+lwp_suspend1(struct lwp *curl, struct lwp *t, bool freeze)
 {
 	int error;
 
@@ -457,6 +457,11 @@ lwp_suspend(struct lwp *curl, struct lwp *t)
 		return 0;
 	}
 
+	/* A later explicit suspension takes precedence over the freezer. */
+	if (freeze)
+		t->l_flag |= LW_S2IDLE;
+	else
+		t->l_flag &= ~LW_S2IDLE;
 	error = 0;
 
 	switch (t->l_stat) {
@@ -502,6 +507,45 @@ lwp_suspend(struct lwp *curl, struct lwp *t)
 	return (error);
 }
 
+int
+lwp_suspend(struct lwp *curl, struct lwp *t)
+{
+	return lwp_suspend1(curl, t, false);
+}
+
+/*
+ * Request a temporary suspension or release only the request we made.
+ * Enter with p_lock and the LWP lock held. Release the LWP lock on return.
+ */
+void
+lwp_freeze(struct lwp *l, bool freeze)
+{
+	KASSERT(mutex_owned(l->l_proc->p_lock));
+	KASSERT(lwp_locked(l, NULL));
+
+	if (!freeze) {
+		/* A core dump or reboot can take over while frozen. */
+		if ((l->l_flag & (LW_S2IDLE | LW_WCORE | LW_WREBOOT)) ==
+		    LW_S2IDLE) {
+			lwp_continue(l);
+		} else {
+			l->l_flag &= ~LW_S2IDLE;
+			lwp_unlock(l);
+		}
+		return;
+	}
+
+	/* lwp_suspend would make a job-control stop runnable. */
+	if ((l->l_stat != LSRUN && l->l_stat != LSONPROC &&
+	    l->l_stat != LSSLEEP) ||
+	    (l->l_flag & (LW_WSUSPEND | LW_DBGSUSPEND | LW_WCORE |
+	    LW_WEXIT | LW_WREBOOT)) != 0) {
+		lwp_unlock(l);
+		return;
+	}
+	(void)lwp_suspend1(curlwp, l, true);
+}
+
 /*
  * Restart a suspended LWP.
  *
@@ -521,7 +565,7 @@ lwp_continue(struct lwp *l)
 		return;
 	}
 
-	l->l_flag &= ~LW_WSUSPEND;
+	l->l_flag &= ~(LW_WSUSPEND | LW_S2IDLE);
 
 	if (l->l_stat != LSSUSPENDED || (l->l_flag & LW_DBGSUSPEND) != 0) {
 		lwp_unlock(l);

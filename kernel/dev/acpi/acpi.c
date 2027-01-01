@@ -2921,12 +2921,8 @@ acpi_lps0_exit(void)
 }
 
 /*
- * LISPBSD s2idle stage 1 (Astra design): reversible userspace freezer.
- * Suspend all non-system user LWPs via lwp_suspend() (reversible, unlike
- * suspendsched which sets LW_WREBOOT), hold with ticks still running, then
- * thaw via lwp_continue().  NO device-power changes here -- this validates
- * the freeze/thaw cycle and measures the idle gain from quiescing userspace.
- * Coordinator runs in the PK_SYSTEM acpi s2idle kthread (never self-frozen).
+ * The ACPI coordinator is a system thread. Hold user LWPs at the kernel
+ * boundary while ticks continue. Thaw only the suspensions we requested.
  */
 #if defined(__x86_64__) || defined(__i386__)
 #include <machine/cpufunc.h>
@@ -3016,7 +3012,8 @@ acpi_s0_freeze_userspace(bool freeze)
 	mutex_enter(&proc_lock);
 	PROCLIST_FOREACH(p, &allproc) {
 		mutex_enter(p->p_lock);
-		if ((p->p_flag & PK_SYSTEM) != 0) {
+		if ((p->p_flag & PK_SYSTEM) != 0 ||
+		    (freeze && (p->p_sflag & (PS_WCORE | PS_WEXIT)) != 0)) {
 			mutex_exit(p->p_lock);
 			continue;
 		}
@@ -3024,10 +3021,7 @@ acpi_s0_freeze_userspace(bool freeze)
 			if (l == curlwp)
 				continue;
 			lwp_lock(l);
-			if (freeze)
-				(void)lwp_suspend(curlwp, l);	/* unlocks l */
-			else
-				lwp_continue(l);		/* unlocks l */
+			lwp_freeze(l, freeze);	/* unlocks l */
 		}
 		mutex_exit(p->p_lock);
 	}
