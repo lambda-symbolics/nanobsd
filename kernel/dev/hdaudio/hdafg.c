@@ -4098,13 +4098,11 @@ hdafg_rt_resume(device_t self)
 /*
  * LISPBSD: a link reset (hw.hdaudio.link_reset) also resets the Intel
  * display codec, which the runtime path leaves alone.  Program it again at
- * the next open.
+ * the next open or idle wake.
  */
 static int
-hdafg_open(void *opaque, int flags)
+hdafg_acquire(struct hdafg_softc *sc)
 {
-	struct hdaudio_audiodev *ad = opaque;
-	struct hdafg_softc *sc = ad->ad_sc;
 	int error;
 
 	if ((error = hdaudio_rt_use(sc->sc_host)) != 0)
@@ -4114,16 +4112,37 @@ hdafg_open(void *opaque, int flags)
 	return 0;
 }
 
+/*
+ * audio(4) holds both locks on first open and last close.  Neither
+ * stream is running.  Keep the thread lock, but drop the spin lock
+ * around runtime PM, which can sleep and restore the whole codec.
+ */
+static int
+hdafg_open(void *opaque, int flags)
+{
+	struct hdaudio_audiodev *ad = opaque;
+	struct hdafg_softc *sc = ad->ad_sc;
+	int error;
+
+	mutex_spin_exit(&sc->sc_intr_lock);
+	error = hdafg_acquire(sc);
+	mutex_spin_enter(&sc->sc_intr_lock);
+	return error;
+}
+
 static void
 hdafg_close(void *opaque)
 {
 	struct hdaudio_audiodev *ad = opaque;
 
 	/* LispBSD: an idle stop already gave the reference back. */
-	if (ad->ad_rt_parked)
+	if (ad->ad_rt_parked) {
 		ad->ad_rt_parked = false;
-	else
-		hdaudio_rt_release(ad->ad_sc->sc_host);
+		return;
+	}
+	mutex_spin_exit(&ad->ad_sc->sc_intr_lock);
+	hdaudio_rt_release(ad->ad_sc->sc_host);
+	mutex_spin_enter(&ad->ad_sc->sc_intr_lock);
 }
 
 /*
@@ -4152,7 +4171,7 @@ hdafg_idle_wake(void *opaque)
 
 	if (!ad->ad_rt_parked)
 		return 0;
-	if ((error = hdaudio_rt_use(ad->ad_sc->sc_host)) != 0)
+	if ((error = hdafg_acquire(ad->ad_sc)) != 0)
 		return error;
 	ad->ad_rt_parked = false;
 	return 0;
