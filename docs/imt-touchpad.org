@@ -297,9 +297,9 @@ the actions of the engine into wsmouse calls.
 ** What the gestures do
 
 - One finger moves the pointer.
-- Two fingers scroll.  The scroll starts after the fingers have moved
-  1 mm, and the scroll is locked to one axis as in libinput.  See "The scroll
-  axis lock" below.  In scroll mode 1 the scroll is sent as
+- Two fingers scroll or pinch.  The engine decides between a scroll and a
+  pinch as libinput does.  See "Pinches" below.  The scroll is locked to
+  one axis as in libinput.  See "The scroll axis lock" below.  In scroll mode 1 the scroll is sent as
   =WSCONS_EVENT_[HV]SCROLL= events proportional to the movement.  The scroll
   ends if the fingers lift or the finger count changes.  A pair of zero events
   marks the end.  The libopeninput patch
@@ -334,6 +334,7 @@ All gesture sysctls are under =machdep.imt= and apply at once.
 | =scroll_div=    |     100 | pad units per wheel click in scroll mode 0           |
 | =scroll_invert= |       0 | reverse the scroll direction in both modes           |
 | =scroll_lock=   |       1 | lock a scroll to one axis, as libinput does          |
+| =pinch=         |       1 | two fingers that move apart or together pinch        |
 | =tap=           |       1 | tap to click                                         |
 | =drag=          |       1 | tap and drag, which delays single taps by =tap_ms=   |
 | =tap_ms=        |     180 | longest tap and the tap and drag window, in ms       |
@@ -458,3 +459,82 @@ units (0.1 mm) per frame did not move the pointer at all.  The remainder is
 now kept.  The pointer code did not change on 2026-12-29, so this defect is
 older and only a likely cause of the slower feel.
 
+* Pinches (2027-01-02, kernel 256)
+
+The user pinches to zoom in Firefox, and often turns the pinch into a
+two-finger pan without lifting the fingers.  No layer had pinches before:
+the engine only scrolled with two fingers, libopeninput had no event for a
+pinch, and Mahogany did not offer the pointer-gestures protocol.  Firefox
+153 has pinch zoom on by default (=apz.gtk.touchpad_pinch.enabled=).
+
+** The decision between a scroll and a pinch
+
+Two fingers now start an undecided gesture.  The rules are those of
+=tp_gesture_detect_motion_gestures()= in libinput for two fingers:
+
+1. Nothing is decided until one finger has moved 1 mm.
+2. Fingers within 40 mm horizontally and 7 mm vertically of each other
+   scroll after 150 ms.
+3. A finger that moves 4 mm while the other stays within 1.5 mm scrolls.
+   libinput takes a still lower finger for a thumb here.  The engine has
+   its own thumb detection, so it scrolls, as it did before.
+4. If both fingers have moved 1.5 mm, fingers that move in the same or
+   neighbouring directions scroll.  All others pinch.
+
+A scroll turns into a pinch if both fingers move 1.5 mm in directions that
+are not the same or neighbouring within 300 ms after the fingers came down.
+The directions are the eight compass directions of =xy_get_direction()= in
+libinput, ported to integers.  The userland test compares the port with the
+float code on all travels up to 10 mm, and no travel differs.
+
+The scroll now starts when the gesture is decided, which is after 1.5 mm of
+travel of both fingers instead of 1 mm of travel of their centre.  The
+travel before the decision is not sent.  It seeds the vector of the axis
+lock, as the travel before the start did.  =cfg.scroll_start= is gone.
+
+A pinch lasts until the fingers lift or the two fingers change.  Every
+frame sends the motion of the centre and the span of the fingers.  Firefox
+moves the focus of the zoom by the motion of the centre, so a pinch that
+turns into a pan pans the page.  Firefox locks a pinch into a pan if the
+span stops changing, and zooms again if the span changes.  The end of a
+pinch is never cancelled, because Firefox ignores a cancelled pinch and
+would not end the zoom.
+
+** The events
+
+=wsconsio.h= has new event types for pinches (64 to 70).  A pinch is a
+begin group, any number of update groups and an end event.  A group is a
+run of events that ends with the event named by the group.  The span is the
+position of the second finger minus the position of the first finger.  The
+motion has the units of the pointer motion, so =imt(4)= divides it by
+=motion_div= and keeps the remainder.  =wsmouse_pinch_begin()=,
+=wsmouse_pinch_update()= and =wsmouse_pinch_end()= queue the groups.
+
+libopeninput stores the values of a group in the device and posts a
+libinput pinch event at the last event of the group
+(=userland/libopeninput/patch-zzzz-src_wscons.c-pinch=).  The scale is the
+span length divided by the span length at the begin.  The motion goes
+through the pointer acceleration, as in libinput.  libopeninput reports
+the gesture capability for touchpads
+(=patch-zzzz-src_libinput__openbsd.c-pinch=), because it drops the gestures
+of devices without it.  The same patch removes a "partial stub" message
+from the gesture accessors.  The message was printed for every call, which
+would be four lines for every pinch update.  =pinchtest.c= checks the
+library.
+
+Mahogany creates the pointer-gestures global and passes the pinch events
+of the cursor on to the client with pointer focus (mahogany c6075bc).  The
+Lisp copy of =struct hrt_seat= has the new fields, because Lisp allocates
+=struct hrt_server=.  The C and the Lisp size of that struct are both 968
+bytes.
+
+** Not tested with fingers
+
+The engine test, =pinchtest.c= and the size check pass.  Nobody has pinched
+on the hardware yet.  Check these points:
+
+1. A spread of two fingers zooms Firefox in, and a pinch zooms it out.
+2. Moving both fingers during a pinch pans the zoomed page.
+3. A two-finger scroll still scrolls, and starts without a noticeable
+   delay.
+4. =machdep.imt.pinch=0= switches pinches off.
