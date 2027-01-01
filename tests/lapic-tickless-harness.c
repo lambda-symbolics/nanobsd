@@ -5,8 +5,8 @@
  * pending bit, the TSC) and feeds the same timeline to the algorithm before
  * the 2026-10-17 change (elapsed inferred from the timer's remaining count and
  * pending bit) and to the current one (kernel/arch/x86/x86/lapic_tl.h: elapsed
- * from the TSC since the entry sample).  The register orders follow
- * lapic_oneshot() and lapic_oneshot_done() exactly.
+ * from the TSC since the entry sample). Both use the current one-shot deadline
+ * to isolate the difference in elapsed time accounting.
  *
  * Build: cc -std=c11 -O2 -Wall -Wextra -Werror -I../kernel/arch/x86/x86 \
  *            -o lapic-tl lapic-tickless-harness.c && ./lapic-tl
@@ -71,7 +71,7 @@ episode(struct hw *h, struct alg *old, struct alg *new, uint32_t nticks,
 		periodic_boundary(h);	/* expires between the sample and reprogram */
 		h->now += 3;
 	}
-	h->deadline = h->now + (uint64_t)TVAL * nticks;
+	h->deadline = h->now + lapic_tl_deadline(TVAL, nticks, used);
 	h->oneshot = 1;
 
 	/* MWAIT: an already pending interrupt ends it at once. */
@@ -90,7 +90,7 @@ episode(struct hw *h, struct alg *old, struct alg *new, uint32_t nticks,
 	ofrac = old->frac;		/* frac_in */
 	rem = h->irr ? 0 : h->deadline - h->now;
 	pending = h->irr;
-	counted = (uint64_t)TVAL * nticks;
+	counted = lapic_tl_deadline(TVAL, nticks, used);
 	if (!pending)
 		counted = rem <= counted ? counted - rem : 0;
 	counted += ofrac;
@@ -105,7 +105,7 @@ episode(struct hw *h, struct alg *old, struct alg *new, uint32_t nticks,
 	/* old: the re-check after the restore counts the full interval */
 	if (!pending && h->irr) {
 		pending = 1;
-		counted = (uint64_t)TVAL * nticks + ofrac;
+		counted = lapic_tl_deadline(TVAL, nticks, used) + ofrac;
 		elapsed = (unsigned)(counted / TVAL);
 		old->frac = (uint32_t)(counted % TVAL);
 	}
@@ -222,6 +222,13 @@ main(void)
 	/* 6. conversion: hours of TSC delta do not overflow */
 	assert(lapic_tl_counts(TSC_HZ * 36000ull, TSC_HZ, LAPIC_HZ) == LAPIC_HZ * 36000ull);
 
+	/* Every mid-tick entry should target the original periodic boundary. */
+	for (uint32_t used = 0; used < TVAL; used++) {
+		assert(lapic_tl_deadline(TVAL, 1, used) == TVAL - used);
+		assert(lapic_tl_deadline(TVAL, 100, used) == 100 * TVAL - used);
+	}
+	assert(lapic_tl_deadline(TVAL, 1, TVAL) == 1);
+	assert(lapic_tl_deadline(TVAL, UINT32_MAX, TVAL - 1) == UINT32_MAX);
 	printf(failures ? "FAILED (%d)\n" : "all checks passed\n", failures);
 	return failures != 0;
 }
