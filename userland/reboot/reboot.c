@@ -45,9 +45,16 @@ __RCSID("$NetBSD: reboot.c,v 1.41 2019/08/08 21:14:12 roy Exp $");
 #endif /* not lint */
 
 #include <sys/reboot.h>
+#include <sys/ioctl.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <dev/wscons/wsconsio.h>
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <time.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -61,6 +68,8 @@ __RCSID("$NetBSD: reboot.c,v 1.41 2019/08/08 21:14:12 roy Exp $");
 #endif
 
 __dead static void usage(void);
+static void lispbsd_splash(void);
+static bool lispbsd_wait_gone(int);
 
 static int dohalt;
 static int dopoweroff;
@@ -140,6 +149,8 @@ main(int argc, char *argv[])
 	if (geteuid())
 		errx(1, "%s", strerror(EPERM));
 
+	lispbsd_splash();
+
 	if (qflag) {
 		reboot(howto, bootstr);
 		err(1, "reboot");
@@ -217,11 +228,13 @@ main(int argc, char *argv[])
 	 * After the processes receive the signal, start the rest of the
 	 * buffers on their way.  Wait 5 seconds between the SIGTERM and
 	 * the SIGKILL to pretend to give everybody a chance.
+	 *
+	 * LispBSD: The wait ends as soon as no other process is left.
 	 */
-	sleep(2);
+	(void)lispbsd_wait_gone(2000);
 	if (!nflag)
 		sync();
-	sleep(3);
+	(void)lispbsd_wait_gone(3000);
 
 	for (i = 1;; ++i) {
 		if (kill(-1, SIGKILL) == -1) {
@@ -234,7 +247,7 @@ main(int argc, char *argv[])
 			warnx("WARNING: some process(es) wouldn't die");
 			break;
 		}
-		(void)sleep(2 * i);
+		(void)lispbsd_wait_gone(2000 * i);
 	}
 
 	reboot(howto, bootstr);
@@ -246,6 +259,56 @@ restart:
 	errx(1, "%s%s", kill(1, SIGHUP) == -1 ? "(can't restart init): " : "",
 	    strerror(sverrno));
 	/* NOTREACHED */
+}
+
+/*
+ * LispBSD: On a silent or quiet boot, draw the kernel splash on the console
+ * and keep the console text off the screen until the machine goes down.
+ */
+static void
+lispbsd_splash(void)
+{
+	int howto, fd, on = 1;
+	size_t len = sizeof(howto);
+
+	if (sysctlbyname("kern.boothowto", &howto, &len, NULL, 0) == -1 ||
+	    (howto & (AB_SILENT | AB_QUIET)) == 0)
+		return;
+	if ((fd = open("/dev/ttyE0", O_WRONLY | O_NOCTTY | O_NONBLOCK)) == -1)
+		return;
+	(void)ioctl(fd, WSDISPLAYIO_SSPLASH, &on);
+	(void)close(fd);
+}
+
+/*
+ * LispBSD: Wait until no process other than init, the system processes and
+ * this one is left, for MS milliseconds at most.  Returns true if none is
+ * left.
+ */
+static bool
+lispbsd_wait_gone(int ms)
+{
+	const struct timespec step = { 0, 20 * 1000 * 1000 };
+	struct timespec now, end;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &end) == -1) {
+		(void)sleep((ms + 999) / 1000);
+		return false;
+	}
+	end.tv_sec += ms / 1000;
+	end.tv_nsec += (long)(ms % 1000) * 1000 * 1000;
+	if (end.tv_nsec >= 1000 * 1000 * 1000) {
+		end.tv_sec++;
+		end.tv_nsec -= 1000 * 1000 * 1000;
+	}
+	for (;;) {
+		if (kill(-1, 0) == -1 && errno == ESRCH)
+			return true;
+		if (clock_gettime(CLOCK_MONOTONIC, &now) == -1 ||
+		    timespeccmp(&now, &end, >=))
+			return false;
+		(void)nanosleep(&step, NULL);
+	}
 }
 
 static void

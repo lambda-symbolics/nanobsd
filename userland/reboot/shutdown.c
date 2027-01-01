@@ -369,7 +369,7 @@ die_you_gravy_sucking_pig_dog(void)
 	}
 
 	syslog(LOG_NOTICE, "%s by %s: %s", what, whom, mbuf);
-	(void)sleep(2);
+	/* LispBSD: The shutdown goes on at once, without the stock wait of 2 s. */
 
 	(void)printf("\r\nSystem shutdown time has arrived\007\007\r\n");
 	if (killflg) {
@@ -534,7 +534,7 @@ dorcshutdown(const char *arg)
 	(void)setuid(0);
 	(void)system(arg);
 #endif
-	(void)sleep(5);		/* Give operator a chance to abort this. */
+	/* LispBSD: reboot(8) starts at once, without the stock wait of 5 s. */
 	(void)printf("\r\nDone running shutdown hooks.\r\n");
 }
 
