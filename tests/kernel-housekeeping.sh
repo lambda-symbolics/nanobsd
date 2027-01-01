@@ -49,15 +49,20 @@ static LIST_HEAD(, rttimer_queue) rttimer_queue_head;
 static struct rttimer_queue a, b;
 static bool rt_timer_active;
 static int locked, pending, time_uptime, fired;
+static time_t rt_timer_due;
+static int delay, expired;
+#define hz 100
+#define RT_ASSERT_WLOCK() assert(locked)
 #define RT_WLOCK() assert(!locked++)
 #define RT_UNLOCK() assert(!--locked)
 #define pool_get(p, f) malloc(sizeof(struct rttimer))
 #define pool_put(p, r) free(r)
 #define rt_ref(p) ((void)0)
 #define RT_REFCNT_TRACE(p) ((void)0)
-#define callout_reset(c, t, fn, arg) assert(locked && !pending++)
+#define callout_reset(c, t, fn, arg) do { assert(locked && !pending++); delay = (t); } while (0)
+#define callout_stop(c) (assert(locked && pending--), expired)
 C
-awk '/^(lpsched_coalesce|sched_migratable|lpsched_is_packed|lpsched_wake_local|rt_timer_remove_all|rt_timer_add|rt_timer_work)\(/ {print prev; emit=1}
+awk '/^(lpsched_coalesce|sched_migratable|lpsched_is_packed|lpsched_wake_local|rt_timer_rearm|rt_timer_queue_change|rt_timer_remove_all|rt_timer_add|rt_timer_work)\(/ {print prev; emit=1}
      emit {print; if ($0 == "}") emit=0} {prev=$0}' kernel/kern/kern_timeout.c \
     kernel/kern/kern_runq.c kernel/net/route.c >>"$d/test.c"
 cat >>"$d/test.c" <<'C'
@@ -118,8 +123,23 @@ int main(void)
 	assert(fired == 2 && !pending);
 	assert(rt_timer_add(&rt, expire, &a) == 0);
 	rt_timer_remove_all(&rt);
-	scan(3);
 	assert(fired == 2 && !pending);
+	rt_timer_queue_change(&a, 600);
+	assert(rt_timer_add(&rt, expire, &a) == 0 && delay == 601 * hz);
+	time_uptime = 12;
+	rt_timer_queue_change(&a, 30);
+	assert(delay == 21 * hz);
+	/* A callback fired just as we tried to reschedule it. */
+	expired = 1;
+	rt_timer_queue_change(&a, 120);
+	assert(!pending && rt_timer_active);
+	rt_timer_queue_change(&a, 40);
+	assert(!pending);
+	expired = 0;
+	rt_timer_work(NULL, NULL);
+	assert(pending && delay == 31 * hz);
+	scan(43);
+	assert(fired == 3 && !pending);
 }
 C
 "${CC:-cc}" -Wall -Werror -O2 "$d/test.c" -o "$d/test"

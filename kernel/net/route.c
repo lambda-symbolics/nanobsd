@@ -162,8 +162,9 @@ static struct pool	rttimer_pool;
 static struct callout	rt_timer_ch; /* callout for rt_timer_timer() */
 static struct workqueue	*rt_timer_wq;
 static struct work	rt_timer_wk;
-/* Under RT_WLOCK: true from the first insertion through the last scan. */
+/* Under RT_WLOCK: active with no deadline means work is in flight. */
 static bool		rt_timer_active;
+static time_t		rt_timer_due;
 
 static void	rt_timer_init(void);
 static void	rt_timer_queue_remove_all(struct rttimer_queue *);
@@ -1854,11 +1855,54 @@ rt_timer_queue_create(u_int timeout)
 	return rtq;
 }
 
+/* Each queue has a common timeout and is ordered by insertion time. */
+static void
+rt_timer_rearm(void)
+{
+	struct rttimer_queue *rtq;
+	struct rttimer *r;
+	time_t now = time_uptime, due = 0, left;
+
+	RT_ASSERT_WLOCK();
+	if (rt_timer_active && rt_timer_due == 0)
+		return;
+	LIST_FOREACH(rtq, &rttimer_queue_head, rtq_link) {
+		r = TAILQ_FIRST(&rtq->rtq_head);
+		if (r == NULL)
+			continue;
+		/* Expiry requires age strictly greater than timeout. */
+		left = now - r->rtt_time;
+		if (left > rtq->rtq_timeout)
+			left = 1;
+		else {
+			left = rtq->rtq_timeout - left;
+			left = left >= INT_MAX / hz ? INT_MAX / hz : left + 1;
+		}
+		if (due == 0 || due > now + left)
+			due = now + left;
+	}
+	if (rt_timer_due == due ||
+	    (due != 0 && rt_timer_active && rt_timer_due <= now))
+		return;
+	if (rt_timer_active && callout_stop(&rt_timer_ch)) {
+		/* Already fired. Only the worker may rearm the callout now. */
+		rt_timer_due = 0;
+		return;
+	}
+	rt_timer_due = due;
+	rt_timer_active = due != 0;
+	if (rt_timer_active)
+		callout_reset(&rt_timer_ch, (due - now) * hz, rt_timer_timer, NULL);
+}
+
 void
 rt_timer_queue_change(struct rttimer_queue *rtq, long timeout)
 {
 
+	RT_WLOCK();
 	rtq->rtq_timeout = timeout;
+	rt_timer_rearm();
+	RT_UNLOCK();
 }
 
 static void
@@ -1892,6 +1936,7 @@ rt_timer_queue_destroy(struct rttimer_queue *rtq)
 	RT_WLOCK();
 	rt_timer_queue_remove_all(rtq);
 	LIST_REMOVE(rtq, rtq_link);
+	rt_timer_rearm();
 	RT_UNLOCK();
 
 	/*
@@ -1909,9 +1954,12 @@ static void
 rt_timer_remove_all(struct rtentry *rt)
 {
 	struct rttimer *r;
+	bool changed = false;
 
 	RT_WLOCK();
 	while ((r = LIST_FIRST(&rt->rt_timer)) != NULL) {
+		if (TAILQ_FIRST(&r->rtt_queue->rtq_head) == r)
+			changed = true;
 		LIST_REMOVE(r, rtt_link);
 		TAILQ_REMOVE(&r->rtt_queue->rtq_head, r, rtt_next);
 		if (r->rtt_queue->rtq_count > 0)
@@ -1920,6 +1968,8 @@ rt_timer_remove_all(struct rtentry *rt)
 			printf("rt_timer_remove_all: rtq_count reached 0\n");
 		pool_put(&rttimer_pool, r);
 	}
+	if (changed)
+		rt_timer_rearm();
 	RT_UNLOCK();
 }
 
@@ -1929,6 +1979,7 @@ rt_timer_add(struct rtentry *rt,
 	struct rttimer_queue *queue)
 {
 	struct rttimer *r;
+	bool changed = false;
 
 	KASSERT(func != NULL);
 	RT_WLOCK();
@@ -1941,6 +1992,7 @@ rt_timer_add(struct rtentry *rt,
 			break;
 	}
 	if (r != NULL) {
+		changed = TAILQ_FIRST(&r->rtt_queue->rtq_head) == r;
 		LIST_REMOVE(r, rtt_link);
 		TAILQ_REMOVE(&r->rtt_queue->rtq_head, r, rtt_next);
 		if (r->rtt_queue->rtq_count > 0)
@@ -1964,10 +2016,8 @@ rt_timer_add(struct rtentry *rt,
 	LIST_INSERT_HEAD(&rt->rt_timer, r, rtt_link);
 	TAILQ_INSERT_TAIL(&queue->rtq_head, r, rtt_next);
 	r->rtt_queue->rtq_count++;
-	if (!rt_timer_active) {
-		rt_timer_active = true;
-		callout_reset(&rt_timer_ch, hz, rt_timer_timer, NULL);
-	}
+	if (changed || TAILQ_FIRST(&queue->rtq_head) == r)
+		rt_timer_rearm();
 
 	RT_UNLOCK();
 
@@ -1981,9 +2031,10 @@ rt_timer_work(struct work *wk, void *arg)
 	struct rttimer *r;
 
 	RT_WLOCK();
+	rt_timer_due = 0;
 	LIST_FOREACH(rtq, &rttimer_queue_head, rtq_link) {
 		while ((r = TAILQ_FIRST(&rtq->rtq_head)) != NULL &&
-		    (r->rtt_time + rtq->rtq_timeout) < time_uptime) {
+		    time_uptime - r->rtt_time > rtq->rtq_timeout) {
 			LIST_REMOVE(r, rtt_link);
 			TAILQ_REMOVE(&rtq->rtq_head, r, rtt_next);
 			/*
@@ -2005,13 +2056,8 @@ rt_timer_work(struct work *wk, void *arg)
 	}
 
 	/* Callbacks can add timers to queues we already visited. */
-	LIST_FOREACH(rtq, &rttimer_queue_head, rtq_link) {
-		if (!TAILQ_EMPTY(&rtq->rtq_head))
-			break;
-	}
-	rt_timer_active = rtq != NULL;
-	if (rt_timer_active)
-		callout_reset(&rt_timer_ch, hz, rt_timer_timer, NULL);
+	rt_timer_active = false;
+	rt_timer_rearm();
 	RT_UNLOCK();
 }
 
