@@ -3,8 +3,9 @@
  * console framebuffer while rc runs, a message in ProFont under it and a
  * braille spinner turning beside it.  Puts the wsdisplay screen into dumb
  * framebuffer mode, paints, and waits; on SIGTERM/SIGINT/SIGHUP it puts
- * the screen back into text mode, clears it, and exits.  Daemonises
- * unless -f.  Pid in /var/run/bootsplash.pid.
+ * the screen back into text mode, clears it, and exits.  On a quiet or
+ * silent boot, the kernel splash then stays on the screen (see
+ * consplash.c).  Daemonises unless -f.  Pid in /var/run/bootsplash.pid.
  *
  * Build: cc -O2 -o bootsplash bootsplash.c (logo.h is generated from
  * lfetch's logo.lisp by mkbitmap.py; mkpng.py renders the same picture
@@ -13,6 +14,8 @@
 #include <sys/types.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/reboot.h>
+#include <sys/sysctl.h>
 #include <dev/wscons/wsconsio.h>
 #include <err.h>
 #include <fcntl.h>
@@ -30,6 +33,18 @@
 
 static volatile sig_atomic_t done;
 static void stop(int sig) { (void)sig; done = 1; }
+
+/* Return 1 if the kernel was booted with -q or -z, and 0 otherwise. */
+static int
+quiet_boot(void)
+{
+	int howto;
+	size_t len = sizeof(howto);
+
+	if (sysctlbyname("kern.boothowto", &howto, &len, NULL, 0) == -1)
+		return 0;
+	return (howto & (AB_QUIET | AB_SILENT)) != 0;
+}
 
 /* The braille spinner, cells as dot bitmaps: bit n = braille dot n+1
  * (dots 1-3 left column top-down, 4-6 right column, 7-8 bottom row). */
@@ -205,12 +220,16 @@ main(int argc, char **argv)
 	ioctl(fd, WSDISPLAYIO_SMODE, &mode);
 	/*
 	 * A kernel built with options SPLASHSCREEN (and a splash image from
-	 * boot.cfg) keeps console drawing off since genfb attached; turn it
-	 * back on.  ENODEV without that option.
+	 * boot.cfg) keeps console drawing off since genfb attached.  On a
+	 * quiet or silent boot, the kernel draws the same lambda, and the
+	 * console text stays off the screen until "consplash off".  The text
+	 * of login and of the shell then does not show before the session
+	 * starts.  On other boots, the console text is shown again.  The ioctl
+	 * fails with ENODEV without that option.
 	 */
 	{
-		int off = 0;
-		(void)ioctl(fd, WSDISPLAYIO_SSPLASH, &off);
+		int on = quiet_boot();
+		(void)ioctl(fd, WSDISPLAYIO_SSPLASH, &on);
 	}
 	/* the text screen comes back with the old lines; start it clean */
 	(void)write(fd, "\033[H\033[2J", 7);

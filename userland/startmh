@@ -51,4 +51,8 @@ doas /usr/sbin/wsmuxctl -a wskbd0 -f /dev/wskbd 2>/dev/null
 for m in wsmouse0 wsmouse1 wsmouse2; do
 	doas /usr/sbin/wsmuxctl -a $m -f /dev/wsmouse 2>/dev/null
 done
+
+# On a quiet boot, the lambda of the boot splash stays on the console and the
+# console text is kept off the screen until the session ends. Show the text.
+doas /usr/local/sbin/consplash off 2>/dev/null
 exit $rc
