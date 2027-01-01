@@ -727,7 +727,7 @@ acpibat_update_status(void *arg)
 	}
 
 	sc->sc_present = rv;
-	microtime(&sc->sc_last);
+	microuptime(&sc->sc_last);
 
 	cv_broadcast(&sc->sc_condvar);
 	mutex_exit(&sc->sc_mutex);
@@ -854,16 +854,18 @@ acpibat_refresh(struct sysmon_envsys *sme, envsys_data_t *edata)
 
 	sc = device_private(self);
 
-	tmp.tv_sec = 10;
-	tmp.tv_usec = 0;
-
-	microtime(&tv);
-	timersub(&tv, &tmp, &tv);
-	if (timercmp(&tv, &sc->sc_last, <) != 0)
-		return;
-
 	if (mutex_tryenter(&sc->sc_mutex) == 0)
 		return;
+
+	/* Check the same monotonic timestamp the status worker updates. */
+	tmp.tv_sec = 10;
+	tmp.tv_usec = 0;
+	microuptime(&tv);
+	timersub(&tv, &tmp, &tv);
+	if (sc->sc_dying || timercmp(&tv, &sc->sc_last, <)) {
+		mutex_exit(&sc->sc_mutex);
+		return;
+	}
 
 	rv = AcpiOsExecute(OSL_NOTIFY_HANDLER, acpibat_update_status, self);
 	if (ACPI_SUCCESS(rv))
