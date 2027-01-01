@@ -117,9 +117,40 @@ __KERNEL_RCSID(0, "$NetBSD: subr_autoconf.c,v 1.314 2023/07/18 11:57:37 riastrad
 
 #include <machine/limits.h>
 
+#ifdef __HAVE_CPU_COUNTER
+#include <machine/cpu_counter.h>
+#endif
+
 /*
  * Autoconfiguration subroutines.
  */
+
+#ifdef __HAVE_CPU_COUNTER
+/*
+ * LispBSD: The shortest attach, in milliseconds, whose duration is printed.
+ */
+#define	CONFIG_ATTACH_SLOW_MS	50
+
+/*
+ * LispBSD: Print the name of DEV and the duration of its attach function if
+ * the function ran for CONFIG_ATTACH_SLOW_MS or longer.  START is the value
+ * of the cycle counter before the call.  The cycle counter is read because
+ * the clock does not advance before interrupts are enabled.
+ */
+static void
+config_attach_report(device_t dev, uint64_t start)
+{
+	const uint64_t freq = cpu_frequency(curcpu());
+	uint64_t ms;
+
+	if (freq == 0 || !cpu_hascounter())
+		return;
+	ms = (cpu_counter() - start) * 1000 / freq;
+	if (ms >= CONFIG_ATTACH_SLOW_MS)
+		aprint_normal("autoconf: %s attached in %" PRIu64 " ms\n",
+		    device_xname(dev), ms);
+}
+#endif
 
 /*
  * Device autoconfiguration timings are mixed into the entropy pool.
@@ -1823,7 +1854,13 @@ config_attach_internal(device_t parent, cfdata_t cf, void *aux, cfprint_t print,
 	device_acquire(dev);
 
 	/* Call the driver's attach function.  */
+#ifdef __HAVE_CPU_COUNTER
+	const uint64_t attach_start = cpu_hascounter() ? cpu_counter() : 0;
+#endif
 	(*dev->dv_cfattach->ca_attach)(parent, dev, aux);
+#ifdef __HAVE_CPU_COUNTER
+	config_attach_report(dev, attach_start);
+#endif
 
 	/*
 	 * Allow other threads to acquire references to the device now
@@ -2630,6 +2667,7 @@ config_pending_incr(device_t dev)
 void
 config_pending_decr(device_t dev)
 {
+	bool report = false;
 
 	mutex_enter(&config_misc_lock);
 	KASSERTMSG(dev->dv_pending > 0,
@@ -2637,11 +2675,20 @@ config_pending_decr(device_t dev)
 	if (--dev->dv_pending == 0) {
 		TAILQ_REMOVE(&config_pending, dev, dv_pending_list);
 		cv_broadcast(&config_misc_cv);
+		/*
+		 * LispBSD: Report the devices that finish after the kernel
+		 * is no longer cold.  The root file system is mounted after
+		 * the last of them.
+		 */
+		report = !cold && !config_finalize_done;
 	}
 #ifdef DEBUG_AUTOCONF
 	printf("%s: %s %d\n", __func__, device_xname(dev), dev->dv_pending);
 #endif
 	mutex_exit(&config_misc_lock);
+	if (report)
+		aprint_normal("autoconf: %s is configured\n",
+		    device_xname(dev));
 }
 
 /*

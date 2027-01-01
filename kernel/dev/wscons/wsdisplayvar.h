@@ -177,6 +177,9 @@ void	wsdisplay_predetach(void);
 void	wsdisplay_cndetach(void);
 void	wsdisplay_multicons_suspend(bool);
 
+/* LispBSD: True while a boot splash covers the firmware console. */
+extern bool wsdisplay_console_hidden;
+
 int	wsdisplaydevprint(void *, const char *);
 int	wsemuldisplaydevprint(void *, const char *);
 

@@ -240,6 +240,14 @@ int wsdisplay_update_rawkbd(struct wsdisplay_softc *,
 #endif
 
 static int wsdisplay_console_initted;
+
+/*
+ * LispBSD: True while a boot splash covers the firmware console.  Kernel
+ * messages then go only to the message buffer.  They are shown on the screen
+ * again after a panic, on entry to the debugger and after a display driver
+ * attaches as the console.
+ */
+bool wsdisplay_console_hidden;
 static int wsdisplay_console_attached;
 static struct wsdisplay_softc *wsdisplay_console_device;
 static struct wsscreen_internal wsdisplay_console_conf;
@@ -928,6 +936,9 @@ wsdisplay_cnattach(const struct wsscreen_descr *type, void *cookie,
 	KASSERT(type->ncols > 0);
 	KASSERT(crow < type->nrows);
 	KASSERT(ccol < type->ncols);
+
+	/* LispBSD: The new console driver hides its text on its own. */
+	wsdisplay_console_hidden = false;
 
 	wsdisplay_console_conf.emulops = type->textops;
 	wsdisplay_console_conf.emulcookie = cookie;
@@ -2319,6 +2330,9 @@ wsdisplay_cnputc(dev_t dev, int i)
 	if (!wsdisplay_console_initted)
 		return;
 
+	if (wsdisplay_console_hidden && panicstr == NULL)
+		return;
+
 	if ((wsdisplay_console_device != NULL) &&
 	    (wsdisplay_console_device->sc_scr[0] != NULL) &&
 	    (wsdisplay_console_device->sc_scr[0]->scr_flags & SCR_GRAPHICS))
@@ -2361,6 +2375,10 @@ wsdisplay_pollc(dev_t dev, int on)
 {
 
 	wsdisplay_cons_pollmode = on;
+
+	/* LispBSD: The debugger shows the kernel messages again. */
+	if (on)
+		wsdisplay_console_hidden = false;
 
 	/* notify to fb drivers */
 	if (wsdisplay_console_device != NULL &&
