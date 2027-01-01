@@ -36,6 +36,8 @@
 #include <sys/types.h>
 #include <sys/param.h>
 #include <errno.h>
+#include <poll.h>
+#include <time.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -799,12 +801,32 @@ frame_size(int mode, int bands, int blocks, int bitpool)
 #define MAX_FRAMES 13
 bool stream_silent;
 
+/* Allow one packet of jitter for a live source. Pace faster inputs at
+ * the sample clock, without accumulating credit across pauses. */
+static void
+pace(int64_t duration)
+{
+	static int64_t next;
+	struct timespec ts;
+	int64_t now;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+	if (next < now - duration)
+		next = now;
+	if (next > now + duration) {
+		ts.tv_sec = 0;
+		ts.tv_nsec = (long)(next - now);
+		while (nanosleep(&ts, &ts) == -1 && errno == EINTR)
+			continue;
+	}
+	next += duration;
+}
 ssize_t
 stream(int in, int outfd, uint8_t mode, uint8_t freq, uint8_t bands, uint8_t
     blocks, uint8_t alloc_method, uint8_t bitpool, size_t mtu, int volume)
 {
 	struct rtpHeader myHeader;
-	struct timeval myTime;
 	static uint8_t whole[8192];
 	static int16_t music[MAX_FRAMES * 16 * 8 * 2];
 	ssize_t len;
@@ -812,8 +834,8 @@ stream(int in, int outfd, uint8_t mode, uint8_t freq, uint8_t bands, uint8_t
 	size_t frequency;
 	static uint32_t ts;
 	static uint16_t seqnumber = 0;
-	static time_t prevTime, readTime, sleepTime, timeNow;
-	int tries;
+	int64_t duration;
+	struct pollfd pfd = { .fd = outfd, .events = POLLOUT };
 	bool silent = true;
 	size_t i;
 
@@ -895,39 +917,25 @@ stream(int in, int outfd, uint8_t mode, uint8_t freq, uint8_t bands, uint8_t
 			return -1;
 		totalSize += frame_len;
 	}
-	readTime = (time_t)(numpkts * readsize) * 1000000 / 2 / global_chan /
-	    (time_t)frequency;
+	duration = (int64_t)numpkts * global_blocks * global_bands *
+	    1000000000 / (int64_t)frequency;
 	stream_silent = silent;
 	myHeader.numFrames = (uint8_t)numpkts;
 	memcpy(whole, &myHeader, sizeof(myHeader));
 
-	/* Wait if necessary to avoid rapid playback. */
-	gettimeofday(&myTime, NULL);
-	timeNow = myTime.tv_sec * 1000000 + myTime.tv_usec;
-	if (prevTime == 0)
-		prevTime = timeNow;
-	else
-		sleepTime += readTime - (timeNow - prevTime);
-	if (sleepTime >= 1000) {
-		usleep(500);
-		sleepTime -= 1000;
-	}
-	prevTime = timeNow;
+	pace(duration);
+	do {
+		len = write(outfd, whole, totalSize);
+	} while (len < 0 && errno == EINTR);
+	if (len < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+		/* Wait up to one packet before dropping late audio. */
+		int wait_ms = (int)((duration + 999999) / 1000000);
+		int ready = poll(&pfd, 1, wait_ms);
 
-	tries = 1;
-send_again:
-	len = write(outfd, whole, totalSize);
-
-	if (len == -1 && errno == EAGAIN) {
-		tries --;
-		if (tries >= 0) {
-			usleep(1);
-			goto send_again;
-		} else
-			len = (ssize_t)totalSize;
-	} else if (len == -1 && (errno == EINPROGRESS ||
-	    errno == EWOULDBLOCK)) {
-		usleep(1);
+		if (ready > 0)
+			len = write(outfd, whole, totalSize);
+		if (ready == 0 || (len < 0 && (errno == EAGAIN ||
+		    errno == EWOULDBLOCK)))
 			len = (ssize_t)totalSize;
 	}
 
@@ -993,13 +1001,23 @@ recvstream(int in, int outfd)
 	if (readlen > 0)
 		memcpy(frameData, frameData + res, (size_t)readlen);
 
-send_again:
-	len = write(outfd, music, totalSize);
+	/* A pipe can accept only part of a decoded packet. */
+	for (offset = 0; offset < totalSize; offset += (size_t)len) {
+		len = write(outfd, (uint8_t *)music + offset, totalSize - offset);
+		if (len < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			struct pollfd pfd = { .fd = outfd, .events = POLLOUT };
 
-	if (len == -1 && errno == EAGAIN)
-		goto send_again;
-
-	return len;
+			if (poll(&pfd, 1, -1) > 0)
+				len = 0;
+		} else if (len == 0)
+			return -1;
+		if (len < 0) {
+			if (errno != EINTR)
+				return -1;
+			len = 0;
+		}
+	}
+	return (ssize_t)totalSize;
 }
 
 ssize_t
