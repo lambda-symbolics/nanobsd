@@ -5051,7 +5051,7 @@ iwx_rx_reorder(struct iwx_softc *sc, struct mbuf *m, int chanidx,
 	if (hasqos) {
 		if (subtype & IEEE80211_FC0_SUBTYPE_NODATA)
 			return 0;
-		if (m->m_len < sizeof(struct ieee80211_qosframe))
+		if (m->m_len < (int)sizeof(struct ieee80211_qosframe))
 			return 0;
 		tid = ((struct ieee80211_qosframe *)wh)->i_qos[0] &
 		    IEEE80211_QOS_TID;
