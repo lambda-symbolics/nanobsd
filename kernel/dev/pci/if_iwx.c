@@ -6900,19 +6900,23 @@ iwx_beacon_filter_send_cmd(struct iwx_softc *sc,
 }
 
 static int
-iwx_update_beacon_abort(struct iwx_softc *sc, struct iwx_node *in, int enable)
+iwx_update_beacon_abort(struct iwx_softc *sc, int enable)
 {
 	struct iwx_beacon_filter_cmd cmd = {
 		IWX_BF_CMD_CONFIG_DEFAULTS,
 		.bf_enable_beacon_filter = htole32(1),
 		.ba_enable_beacon_abort = htole32(enable),
 	};
+	int err;
 
-	if (!sc->sc_bf.bf_enabled)
+	/* Changing the data timeouts for s2idle need not reissue the filter. */
+	if (!sc->sc_bf.bf_enabled || sc->sc_bf.ba_enabled == enable)
 		return 0;
 
-	sc->sc_bf.ba_enabled = enable;
-	return iwx_beacon_filter_send_cmd(sc, &cmd);
+	err = iwx_beacon_filter_send_cmd(sc, &cmd);
+	/* A timeout leaves the firmware state unknown. Retry either setting. */
+	sc->sc_bf.ba_enabled = err ? -1 : enable;
+	return err;
 }
 
 /*
@@ -7144,7 +7148,7 @@ iwx_set_pslevel(struct iwx_softc *sc, int dtim, int level, int async)
 	sc->sc_uapsd.ud_active = (mcmd.flags &
 	    htole16(IWX_POWER_FLAGS_ADVANCE_PM_ENA_MSK)) != 0;
 
-	return iwx_update_beacon_abort(sc, in, !!(mcmd.flags &
+	return iwx_update_beacon_abort(sc, !!(mcmd.flags &
 	    htole16(IWX_POWER_FLAGS_POWER_MANAGEMENT_ENA_MSK)));
 }
 
