@@ -706,6 +706,8 @@ main(int argc, char **argv)
 	sysctl_set("machdep.lpsched.enabled", 1);
 
 	for (;;) {
+		enum profile previous = cur;
+		bool check_hw;
 		if (fgpid != 0 && !watching_fg &&
 		    kill(fgpid, 0) == -1 && errno == ESRCH) {
 			fgpid = 0;
@@ -733,9 +735,9 @@ main(int argc, char **argv)
 		} else {
 			load_latched = one_latched = false;
 		}
-		if (ac != last_ac || now_ms() - pl_checked >= PL_CHECK_MS) {
+		check_hw = ac != last_ac || now_ms() - pl_checked >= PL_CHECK_MS;
+		if (check_hw) {
 			apply_pl(ac);
-			verify_epp(cur);
 			last_ac = ac;
 			pl_checked = now_ms();
 		}
@@ -758,6 +760,9 @@ main(int argc, char **argv)
 			}
 		} else
 			pending = 0;
+		/* A profile change already wrote EPP on every CPU. */
+		if (check_hw && cur == previous)
+			verify_epp(cur);
 
 		timeout = poll_timeout(cur, pending, idle_ms,
 		    acfd != -1 && c == 1 && (fgpid == 0 || watching_fg));
