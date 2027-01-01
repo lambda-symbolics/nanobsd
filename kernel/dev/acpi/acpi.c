@@ -2931,7 +2931,13 @@ acpi_lps0_exit(void)
 #if defined(__x86_64__) || defined(__i386__)
 #include <machine/cpufunc.h>
 #include <sys/xcall.h>
-static uint64_t acpi_s0_rdmsr(u_int m) { return rdmsr(m); }
+static uint64_t
+acpi_s0_rdmsr(u_int m)
+{
+	uint64_t value;
+
+	return rdmsr_safe(m, &value) == 0 ? value : 0;
+}
 
 /*
  * C1/C3 auto-demotion: aggressive package auto-demote can keep the package out
@@ -2946,33 +2952,56 @@ static uint64_t acpi_s0_rdmsr(u_int m) { return rdmsr(m); }
 #define NHM_C3_AUTO_DEMOTE		(1ULL << 25)
 static uint64_t acpi_cstcfg_saved[MAXCPUS];
 static uint64_t acpi_cstcfg_readback[MAXCPUS];
+static bool acpi_cstcfg_changed[MAXCPUS];
 static void
 acpi_cstcfg_xc(void *disable, void *unused __unused)
 {
-	uint64_t v = rdmsr(MSR_PKG_CST_CONFIG_CONTROL);
+	const uint64_t mask = NHM_C1_AUTO_DEMOTE | NHM_C3_AUTO_DEMOTE;
+	uint64_t v, target;
 	u_int idx = cpu_index(curcpu());
 
 	if (idx >= MAXCPUS)
 		return;
-	/*
-	 * CFG_LOCK (bit15) covers only bits 15:0; the C1/C3 auto-demote enables
-	 * (bits 26/25) are OUTSIDE the lock and ARE writable even when locked.
-	 * Linux's TGL PMC s2idle hook clears bit26 unconditionally.  Clear and
-	 * restore unconditionally; the caller reads back to confirm.
-	 */
+	if (disable != NULL)
+		acpi_cstcfg_changed[idx] = false;
+	else if (!acpi_cstcfg_changed[idx])
+		return;
+	if (rdmsr_safe(MSR_PKG_CST_CONFIG_CONTROL, &v) != 0)
+		return;
+	/* CFG_LOCK covers the low 16 bits. Only touch the demotion bits. */
+	target = v & ~mask;
 	if (disable != NULL) {
-		acpi_cstcfg_saved[idx] = v;
-		wrmsr(MSR_PKG_CST_CONFIG_CONTROL,
-		    v & ~(NHM_C1_AUTO_DEMOTE | NHM_C3_AUTO_DEMOTE));
+		acpi_cstcfg_saved[idx] = v & mask;
+		acpi_cstcfg_changed[idx] = target != v;
 	} else {
-		wrmsr(MSR_PKG_CST_CONFIG_CONTROL, acpi_cstcfg_saved[idx]);
+		target |= acpi_cstcfg_saved[idx];
 	}
-	acpi_cstcfg_readback[idx] = rdmsr(MSR_PKG_CST_CONFIG_CONTROL);
+	if (target != v)
+		wrmsr(MSR_PKG_CST_CONFIG_CONTROL, target);
+	if (acpi_sleep_trace)
+		acpi_cstcfg_readback[idx] = acpi_s0_rdmsr(MSR_PKG_CST_CONFIG_CONTROL);
 }
 #define ACPI_S2IDLE_CSTCFG	1
 #else
 static uint64_t acpi_s0_rdmsr(u_int m) { (void)m; return 0; }
 #endif
+
+/* Only use the fixed Tiger Lake PMC offsets with the matching LPIT window. */
+static bool
+acpi_s0_has_pmc(void)
+{
+	return acpi_slp_s0_ok &&
+	    acpi_slp_s0_gas.SpaceId == ACPI_ADR_SPACE_SYSTEM_MEMORY &&
+	    acpi_slp_s0_gas.Address == 0xfe00193c;
+}
+
+static ACPI_STATUS
+acpi_s0_pmc_read(UINT32 offset, UINT64 *value)
+{
+	if (!acpi_s0_has_pmc())
+		return AE_NOT_FOUND;
+	return AcpiOsReadMemory(0xfe000000 + offset, value, 32);
+}
 
 static int acpi_freeze_mode;	/* 0 = S3-style freeze, 1 = s0 freezer test */
 
@@ -3056,18 +3085,18 @@ acpi_s0_freeze_test(void)
 	 * 0xfe001c34, clear bit31 (=> C10 trigger), and clear the previous
 	 * capture via ETR3 (0xfe001048) bit28.  Restore the select afterward.
 	 */
-	if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001c34, &latch_save, 32))) {
+	if (ACPI_SUCCESS(acpi_s0_pmc_read(0x1c34, &latch_save))) {
 		tmp = latch_save & ~(1U << 31);
 		if (ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001c34, tmp, 32)))
 			latch_armed = 1;
 	}
-	if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001048, &etr3, 32)))
+	if (latch_armed && ACPI_SUCCESS(acpi_s0_pmc_read(0x1048, &etr3)))
 		(void)AcpiOsWriteMemory(0xfe001048, etr3 | (1U << 28), 32);
 
 	/* per-mode residency (8 modes) before the hold */
 	for (pi = 0; pi < 8; pi++) {
 		UINT64 v = 0;
-		if (ACPI_FAILURE(AcpiOsReadMemory(0xfe001c80 + pi * 4, &v, 32)))
+		if (ACPI_FAILURE(acpi_s0_pmc_read(0x1c80 + pi * 4, &v)))
 			io_ok = 0;
 		rmode0[pi] = v;
 	}
@@ -3081,8 +3110,9 @@ acpi_s0_freeze_test(void)
 	 * low 23 bits = TGL_NUM_IP_IGN_ALLOWED.  Saved and restored below.
 	 */
 	if (acpi_freeze_mode == 3) {
-		if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001b0c, &ltr_ign_save, 32)) &&
-		    ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001b0c, 0x007fffff, 32)))
+		if (ACPI_SUCCESS(acpi_s0_pmc_read(0x1b0c, &ltr_ign_save)) &&
+		    ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001b0c,
+		    ltr_ign_save | 0x007fffff, 32)))
 			ltr_ign_done = 1;
 	}
 
@@ -3100,21 +3130,21 @@ acpi_s0_freeze_test(void)
 	/* LIVE status (0xfe001c5c) -- taken while this CPU is awake */
 	for (pi = 0; pi < 6; pi++) {
 		UINT64 v = 0;
-		ACPI_STATUS ls = AcpiOsReadMemory(0xfe001c5c + pi * 4, &v, 32);
+		ACPI_STATUS ls = acpi_s0_pmc_read(0x1c5c + pi * 4, &v);
 		pmc[pi] = v;
 		live_ok[pi] = ACPI_SUCCESS(ls);
 	}
 	/* LATCHED status (0xfe001c3c) -- captured at C10 entry during the hold */
 	for (pi = 0; pi < 6; pi++) {
 		UINT64 v = 0;
-		ACPI_STATUS ls = AcpiOsReadMemory(0xfe001c3c + pi * 4, &v, 32);
+		ACPI_STATUS ls = acpi_s0_pmc_read(0x1c3c + pi * 4, &v);
 		latch[pi] = v;
 		latch_ok[pi] = ACPI_SUCCESS(ls);
 	}
 	/* per-mode residency (8 modes) after the hold */
 	for (pi = 0; pi < 8; pi++) {
 		UINT64 v = 0;
-		if (ACPI_FAILURE(AcpiOsReadMemory(0xfe001c80 + pi * 4, &v, 32)))
+		if (ACPI_FAILURE(acpi_s0_pmc_read(0x1c80 + pi * 4, &v)))
 			io_ok = 0;
 		rmode1[pi] = v;
 	}
@@ -3124,8 +3154,7 @@ acpi_s0_freeze_test(void)
 	/* LTR snapshot (devices quiesced, before restore) */
 	for (li = 0; li < __arraycount(ltrtab); li++) {
 		UINT64 v = 0;
-		if (ACPI_FAILURE(AcpiOsReadMemory(0xfe000000 + ltrtab[li].off,
-		    &v, 32)))
+		if (ACPI_FAILURE(acpi_s0_pmc_read(ltrtab[li].off, &v)))
 			io_ok = 0;
 		ltrv[li] = v;
 	}
@@ -3808,8 +3837,8 @@ acpi_enter_freeze(void)
 	acpi_lps0_enter();
 
 #ifdef ACPI_S2IDLE_CSTCFG
-	{
-		uint64_t cst = rdmsr(MSR_PKG_CST_CONFIG_CONTROL);
+	if (acpi_s0_has_pmc() && acpi_sleep_trace) {
+		uint64_t cst = acpi_s0_rdmsr(MSR_PKG_CST_CONFIG_CONTROL);
 		aprint_normal_dev(sc->sc_dev,
 		    "s2idle: PKG_CST_CFG 0x%jx (lock=%d C1AD=%d C3AD=%d)"
 		    " -> clearing auto-demote\n", (uintmax_t)cst,
@@ -3817,21 +3846,21 @@ acpi_enter_freeze(void)
 		    (int)!!(cst & NHM_C1_AUTO_DEMOTE),
 		    (int)!!(cst & NHM_C3_AUTO_DEMOTE));
 	}
-	xc_wait(xc_broadcast(0, acpi_cstcfg_xc, (void *)1, NULL));
-	{
+	if (acpi_s0_has_pmc())
+		xc_wait(xc_broadcast(0, acpi_cstcfg_xc, (void *)1, NULL));
+	if (acpi_s0_has_pmc() && acpi_sleep_trace) {
 		struct cpu_info *ci;
 		CPU_INFO_ITERATOR cii;
 		for (CPU_INFO_FOREACH(cii, ci))
-			if (acpi_sleep_trace)
-				aprint_normal_dev(sc->sc_dev,
-				    "s2idle: cpu%u CST_CFG readback=0x%jx\n",
-				    cpu_index(ci), (uintmax_t)
-				    acpi_cstcfg_readback[cpu_index(ci)]);
+			aprint_normal_dev(sc->sc_dev,
+			    "s2idle: cpu%u CST_CFG readback=0x%jx\n",
+			    cpu_index(ci), (uintmax_t)
+			    acpi_cstcfg_readback[cpu_index(ci)]);
 	}
 #endif
 	/* Match the Intel PMC suspend policy, with restoration before device resume. */
 	if (acpi_freeze_ltr_ignore &&
-	    ACPI_SUCCESS(AcpiOsReadMemory(0xfe001b0c, &ltr_saved, 32)))
+	    ACPI_SUCCESS(acpi_s0_pmc_read(0x1b0c, &ltr_saved)))
 		ltr_changed = ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001b0c,
 		    ltr_saved | 0x007fffff, 32));
 	if (acpi_sleep_trace)
@@ -3852,14 +3881,14 @@ acpi_enter_freeze(void)
 	 * first C10 entry, bit 31 and the bit of a mode latch at the first
 	 * entry of that low-power mode.
 	 */
-	if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001c34, &h_latchsave, 32))) {
+	if (ACPI_SUCCESS(acpi_s0_pmc_read(0x1c34, &h_latchsave))) {
 		UINT64 sel = h_latchsave & ~(1U << 31);
 
 		if (latch_mode >= 1 && latch_mode <= 8)
 			sel = (1U << 31) | (1U << (latch_mode - 1));
 		if (ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001c34, sel, 32)))
 			h_latch_armed = 1;
-		if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001048, &h_etr3, 32)) &&
+		if (h_latch_armed && ACPI_SUCCESS(acpi_s0_pmc_read(0x1048, &h_etr3)) &&
 		    ACPI_SUCCESS(AcpiOsWriteMemory(0xfe001048,
 		    h_etr3 | (1U << 28), 32)))
 			h_latch_cleared = 1;
@@ -3907,8 +3936,7 @@ acpi_enter_freeze(void)
 
 		for (pi = 0; pi < 6; pi++) {
 			w[pi] = 0;
-			if (ACPI_SUCCESS(AcpiOsReadMemory(0xfe001c3c + pi * 4,
-			    &w[pi], 32)))
+			if (ACPI_SUCCESS(acpi_s0_pmc_read(0x1c3c + pi * 4, &w[pi])))
 				valid |= 1U << pi;
 		}
 		aprint_normal_dev(sc->sc_dev,
@@ -3924,7 +3952,8 @@ acpi_enter_freeze(void)
 			aprint_error_dev(sc->sc_dev, "s2idle: latch restore failed\n");
 	}
 #ifdef ACPI_S2IDLE_CSTCFG
-	xc_wait(xc_broadcast(0, acpi_cstcfg_xc, NULL, NULL));
+	if (acpi_s0_has_pmc())
+		xc_wait(xc_broadcast(0, acpi_cstcfg_xc, NULL, NULL));
 #endif
 
 	acpi_lps0_exit();
