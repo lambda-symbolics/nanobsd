@@ -189,16 +189,13 @@ every failure is swallowed."
       (let ((sock (make-instance (intern "LOCAL-SOCKET" :sb-bsd-sockets)
                                  :type :datagram)))
         (unwind-protect
-             (progn
-               (funcall (intern "SOCKET-CONNECT" :sb-bsd-sockets) sock *lpsched-sock-path*)
-               (funcall (intern "SOCKET-SEND" :sb-bsd-sockets)
-                        sock (format nil "fgpid ~D~%" pid) nil))
+             (funcall (intern "SOCKET-SEND" :sb-bsd-sockets)
+                      sock (format nil "fgpid ~D~%" pid) nil
+                      :address (list *lpsched-sock-path*) :dontwait t)
           (funcall (intern "SOCKET-CLOSE" :sb-bsd-sockets) sock))))))
 
 (defun lpsched-focus-hook (view)
-  (let ((pid (or (hrt:view-pid view) 0)))
-    (log-string :debug "Focus: ~A (pid ~D)" (hrt:view-title view) pid)
-    (lpsched-send-fgpid pid)))
+  (lpsched-send-fgpid (or (and view (hrt:view-pid view)) 0)))
 
 (pushnew 'lpsched-focus-hook tree:*view-focus-hook*)
 
