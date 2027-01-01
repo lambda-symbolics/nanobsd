@@ -717,6 +717,7 @@ try_endpoint(int fd)
 	state = 2;
 	avdtpGetCapabilities(fd, fd, mySepInfo.sep);
 }
+
 static void
 do_ctlreq(int fd, short ev, void *arg)
 {
@@ -919,8 +920,10 @@ do_ctlreq(int fd, short ev, void *arg)
 		return;
 	}
 
-	if (!asSpeaker)
-		avdtpStart(fd, fd, mySepInfo.sep); 
+	/* stream() waits at most one packet time for queue space. */
+	if (fcntl(sc, F_SETFL, O_NONBLOCK) == -1)
+		log_err(EXIT_FAILURE, "nonblocking media channel: %m");
+	avdtpStart(fd, fd, mySepInfo.sep);
 
 	return;
 
