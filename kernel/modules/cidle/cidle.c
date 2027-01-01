@@ -77,14 +77,22 @@ static uint32_t		cidle_cpuid5_edx;
 static uint32_t		cidle_cpuid5_ecx;	/* bit1 = IBE (irq break) */
 #define CPUID5_ECX_IBE	(1u << 1)
 static char		cidle_resid[512];
-static char		cidle_tlstats[256];
 
-/* Tickless statistics (racy across CPUs; for observation only). */
-static volatile uint64_t cidle_tl_entries;	/* times we stopped the tick */
-static volatile uint64_t cidle_tl_ticks;	/* total hardclock ticks skipped */
-static volatile uint64_t cidle_tl_pending;	/* tickless entries refused: timer IRQ already pending */
-static volatile uint64_t cidle_tl_early;	/* woke before the one-shot fired */
-static volatile uint64_t cidle_tl_full;		/* one-shot expired (deep sleep) */
+/* Only the local idle routine writes, with interrupts disabled. */
+struct cidle_counts {
+	uint64_t ticks;
+	uint64_t pending;
+	uint64_t early;
+	uint64_t full;
+} __aligned(COHERENCY_UNIT);
+static struct cidle_counts cidle_counts[MAXCPUS];
+
+static inline void
+cidle_count(uint64_t *counter, uint64_t delta)
+{
+
+	atomic_store_relaxed(counter, atomic_load_relaxed(counter) + delta);
+}
 
 /* Synthetic clockframe for replayed hardclock() ticks: all-zero => kernel
  * mode (CLKF_USERMODE false), so catch-up is accounted as idle/system. */
@@ -179,13 +187,23 @@ static int
 cidle_sysctl_tlstats(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
+	uint64_t ticks = 0, pending = 0, early = 0, full = 0;
+	char buf[256];
 
-	snprintf(cidle_tlstats, sizeof(cidle_tlstats),
+	for (u_int i = 0; i < MAXCPUS; i++) {
+		const struct cidle_counts *c = &cidle_counts[i];
+
+		ticks += atomic_load_relaxed(&c->ticks);
+		pending += atomic_load_relaxed(&c->pending);
+		early += atomic_load_relaxed(&c->early);
+		full += atomic_load_relaxed(&c->full);
+	}
+	snprintf(buf, sizeof(buf),
 	    "entries=%" PRIu64 " ticks_skipped=%" PRIu64 " deep=%" PRIu64
 	    " woke_early=%" PRIu64 " refused_pending=%" PRIu64,
-	    cidle_tl_entries, cidle_tl_ticks, cidle_tl_full, cidle_tl_early,
-	    cidle_tl_pending);
-	node.sysctl_data = cidle_tlstats;
+	    full + early, ticks, full, early, pending);
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
@@ -222,6 +240,7 @@ cidle_idle_tickless(struct cpu_info *ci)
 {
 	int skip, pending, s;
 	unsigned elapsed, manual, n;
+	struct cidle_counts *counts = &cidle_counts[cpu_index(ci)];
 
 	x86_disable_intr();
 	x86_monitor(&ci->ci_want_resched, 0, 0);
@@ -268,7 +287,7 @@ cidle_idle_tickless(struct cpu_info *ci)
 		/* A timer interrupt is already pending: let it run its tick. */
 		lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_ACTIVE);
 		heartbeat_resume();
-		atomic_inc_64(&cidle_tl_pending);
+		cidle_count(&counts->pending, 1);
 		x86_enable_intr();
 		return;
 	}
@@ -288,12 +307,8 @@ cidle_idle_tickless(struct cpu_info *ci)
 
 	heartbeat_resume();
 
-	atomic_inc_64(&cidle_tl_entries);
-	atomic_add_64(&cidle_tl_ticks, elapsed);
-	if (pending)
-		atomic_inc_64(&cidle_tl_full);
-	else
-		atomic_inc_64(&cidle_tl_early);
+	cidle_count(&counts->ticks, elapsed);
+	cidle_count(pending ? &counts->full : &counts->early, 1);
 
 	/* Deliver the pending timer IRR (if any) and any device IRQ. */
 	x86_enable_intr();
@@ -508,7 +523,7 @@ cidle_sysctl_setup(void)
 	sysctl_createv(&cidle_sysctl_log, 0, &node, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READONLY, CTLTYPE_STRING, "tlstats",
 	    SYSCTL_DESCR("tickless idle counters"),
-	    cidle_sysctl_tlstats, 0, NULL, sizeof(cidle_tlstats),
+	    cidle_sysctl_tlstats, 0, NULL, 0,
 	    CTL_CREATE, CTL_EOL);
 	sysctl_createv(&cidle_sysctl_log, 0, &node, NULL,
 	    CTLFLAG_PERMANENT | CTLFLAG_READONLY, CTLTYPE_STRING, "rapl",
