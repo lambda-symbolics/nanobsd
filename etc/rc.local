@@ -24,12 +24,6 @@ echo '.'
 [ -c /dev/dri/card0 ] || ( cd /dev && sh MAKEDEV drm0 )
 [ -c /dev/vcam ] || mknod /dev/vcam c 370 0	# vcam(4), the virtual camera (om1 feeds it)
 
-# battery: WiFi power save (~1.5 W)
-ifconfig iwx0 powersave
-
-# camera off by default (privacy); use `webcam on` to enable
-/usr/local/bin/webcam off >/dev/null 2>&1
-
 # bluetooth stays attached: the PerL Pro headphones use bta2dpd(8) + pad(4),
 # and a `bluetooth on` re-attach after the boot-time detach left the Intel
 # chip unresponsive (stuck USB transfer, 2026-10-10).  `bluetooth off` by hand
@@ -47,11 +41,21 @@ esac
 # controls, so turning USB-C on no longer wakes these.
 sysctl -w hw.acpi.sleep.idle_d3=1 >/dev/null 2>&1
 
-# Disable unused USB data controllers; run `usb on` when needed.
-/usr/local/bin/usb off >/dev/null 2>&1
-# The second I2C controller has no device attached.  A suspended dwiic(4)
-# is put in D3 by the PCI layer.
-drvctl -S dwiic1 >/dev/null 2>&1
+# The four steps below wait for devices that are still starting at boot
+# (iwx0, the camera, the USB controllers).  They took about 0.65 s.  They run
+# in the background and in this order, so that the boot does not wait for
+# them.
+(
+	# battery: WiFi power save (~1.5 W)
+	ifconfig iwx0 powersave
+	# camera off by default (privacy); use `webcam on` to enable
+	/usr/local/bin/webcam off >/dev/null 2>&1
+	# Disable unused USB data controllers; run `usb on` when needed.
+	/usr/local/bin/usb off >/dev/null 2>&1
+	# The second I2C controller has no device attached.  A suspended
+	# dwiic(4) is put in D3 by the PCI layer.
+	drvctl -S dwiic1 >/dev/null 2>&1
+) >/dev/null 2>&1 &
 # Enable tickless idle; s0ix preserves this policy across suspend.
 sysctl -w machdep.cidle.tickless=1 >/dev/null 2>&1
 

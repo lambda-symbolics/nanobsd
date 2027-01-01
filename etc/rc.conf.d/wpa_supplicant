@@ -14,3 +14,16 @@ wpa_supplicant_precmd()
     /sbin/ifconfig iwx0 up
     rc_flags="-B -s $rc_flags"
 }
+
+# At boot, the start runs in the background.  Bringing iwx0 up loads the
+# firmware, and the boot waited about 0.4 s for it.  A start outside the boot
+# (the wifi tool, service(8)) stays in the foreground.
+wpa_supplicant_start()
+{
+    wpa_supplicant_precmd
+    $command $rc_flags
+}
+if [ "$autoboot" = yes ]; then
+    start_precmd=""
+    start_cmd="( wpa_supplicant_start ) >/dev/null 2>&1 &"
+fi
