@@ -485,6 +485,23 @@ read_compositor(void)
 	unlink(INPUT_FILE);
 	return 0;
 }
+
+/* Fall back to polling if the kernel cannot report process exits. */
+static bool
+watch_foreground(int queue, int oldpid, int pid)
+{
+	struct kevent change;
+
+	if (oldpid != 0) {
+		EV_SET(&change, oldpid, EVFILT_PROC, EV_DELETE, 0, 0, NULL);
+		(void)kevent(queue, &change, 1, NULL, 0, NULL);
+	}
+	if (pid == 0)
+		return false;
+	EV_SET(&change, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+	return kevent(queue, &change, 1, NULL, 0, NULL) == 0;
+}
+
 static void
 handle_socket(int *fgpid)
 {
@@ -602,6 +619,7 @@ main(int argc, char **argv)
 	int queue, acfd, status = 0;
 	enum profile cur = P_COUNT, want;
 	bool load_latched = false, one_latched = false;
+	bool watching_fg = false;
 	int ac, idle_ms = 0, fgpid = 0, pending = 0, c, timeout, last_ac = -2;
 	uint64_t elapsed, pending_since = 0, pl_checked = 0;
 	double load, load_max = 0.0;
@@ -688,8 +706,8 @@ main(int argc, char **argv)
 	sysctl_set("machdep.lpsched.enabled", 1);
 
 	for (;;) {
-		/* The WM reports focus changes but not process exits. */
-		if (fgpid != 0 && kill(fgpid, 0) == -1 && errno == ESRCH) {
+		if (fgpid != 0 && !watching_fg &&
+		    kill(fgpid, 0) == -1 && errno == ESRCH) {
 			fgpid = 0;
 			sysctl_set("machdep.lpsched.fgpid", 0);
 		}
@@ -742,7 +760,7 @@ main(int argc, char **argv)
 			pending = 0;
 
 		timeout = poll_timeout(cur, pending, idle_ms,
-		    acfd != -1 && c == 1 && fgpid == 0);
+		    acfd != -1 && c == 1 && (fgpid == 0 || watching_fg));
 		/* Input may arrive just before the next hardware check. */
 		elapsed = now_ms() - pl_checked;
 		if (elapsed >= PL_CHECK_MS)
@@ -759,8 +777,20 @@ main(int argc, char **argv)
 		}
 		if (c == 1 && event.filter == EVFILT_SIGNAL)
 			break;
-		if (c == 1 && event.filter == EVFILT_READ)
+		if (c == 1 && event.filter == EVFILT_READ) {
+			int oldpid = fgpid;
+
 			handle_socket(&fgpid);
+			if (fgpid != oldpid)
+				watching_fg = watch_foreground(queue,
+				    watching_fg ? oldpid : 0, fgpid);
+		}
+		if (c == 1 && event.filter == EVFILT_PROC &&
+		    event.ident == (uintptr_t)fgpid) {
+			watching_fg = false;
+			fgpid = 0;
+			sysctl_set("machdep.lpsched.fgpid", 0);
+		}
 		if (c == 1 && event.filter == EVFILT_VNODE &&
 		    (event.fflags & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE))) {
 			close(acfd);
