@@ -769,6 +769,8 @@ readloop(int fd, void *buf, size_t nbytes)
 	while (nbytes > 0) {
 		ret = read(fd, ((char *)buf) + count, nbytes);
 		if (ret < 0) {
+			if (errno == EINTR)
+				continue;
 			if (count == 0)
 				return ret;
 			break;
@@ -782,6 +784,19 @@ readloop(int fd, void *buf, size_t nbytes)
 	return (ssize_t) count;
 }
 
+/* SBC header, scale factors, then joint flags and coded samples. */
+static size_t
+frame_size(int mode, int bands, int blocks, int bitpool)
+{
+	int channels = mode == MODE_MONO ? 1 : 2;
+	int payload = blocks * bitpool * (mode == MODE_DUAL ? 2 : 1);
+
+	if (mode == MODE_JOINT)
+		payload += bands;
+	return 4 + (size_t)(bands * channels / 2 + (payload + 7) / 8);
+}
+
+#define MAX_FRAMES 13
 bool stream_silent;
 
 ssize_t
@@ -790,16 +805,15 @@ stream(int in, int outfd, uint8_t mode, uint8_t freq, uint8_t bands, uint8_t
 {
 	struct rtpHeader myHeader;
 	struct timeval myTime;
-	uint8_t *whole, *frameData;
-	int16_t music[2048];
-	ssize_t len, mySize[16], offset, next_pkt;
-	ssize_t pkt_len;
-	size_t readsize, totalSize;
+	static uint8_t whole[8192];
+	static int16_t music[MAX_FRAMES * 16 * 8 * 2];
+	ssize_t len;
+	size_t samples, readsize, frame_len, totalSize, numpkts;
 	size_t frequency;
-	static size_t ts = 0;
+	static uint32_t ts;
 	static uint16_t seqnumber = 0;
 	static time_t prevTime, readTime, sleepTime, timeNow;
-	int numpkts, tries;
+	int tries;
 	bool silent = true;
 	size_t i;
 
@@ -854,56 +868,38 @@ stream(int in, int outfd, uint8_t mode, uint8_t freq, uint8_t bands, uint8_t
 
 	totalSize = sizeof(myHeader);
 
-	frameData = malloc(mtu);
-	if (frameData == NULL)
-		return -1;
-
-	readsize = (size_t)((global_blocks * global_bands * global_chan) * 2);
-
-	numpkts = 0;
-	next_pkt = 0;
-	len = 0;
-	pkt_len = 80;
-	readTime = 0;
-	while (totalSize + ((size_t)pkt_len * 2) <= mtu) {
-
-		len = readloop(in, music, readsize);
-		readTime += (time_t)readsize;
-		if (len < (int)readsize)
-			break;
-		for (i = 0; silent && i < readsize / sizeof(music[0]); i++)
-			if (music[i] != 0)
-				silent = false;
-
-		pkt_len = make_frame(frameData + next_pkt, music);
-
-		mySize[numpkts] = pkt_len;
-		next_pkt += pkt_len;
-		totalSize += (size_t)mySize[numpkts];
-		numpkts++;
-
-		if (numpkts > 12)
-			break;
-	}
-
-	if (len < (int)readsize) {
-		free(frameData);
+	frame_len = frame_size(mode, global_bands, global_blocks, bitpool);
+	mtu = MIN(mtu, sizeof(whole));
+	if (mtu < totalSize + frame_len) {
+		errno = EMSGSIZE;
 		return -1;
 	}
+	numpkts = MIN(MAX_FRAMES, (mtu - totalSize) / frame_len);
+	samples = (size_t)(global_blocks * global_bands * global_chan);
+	readsize = samples * sizeof(music[0]);
+	len = readloop(in, music, numpkts * readsize);
+	if (len < (ssize_t)readsize)
+		return -1;
 
-	readTime = readTime * 1000000 / 2 / global_chan / (time_t)frequency;
+	/* Send complete frames even when the source ends mid-packet. */
+	numpkts = (size_t)len / readsize;
+	for (i = 0; i < numpkts * samples; i++) {
+		if (music[i] != 0) {
+			silent = false;
+			break;
+		}
+	}
+	for (i = 0; i < numpkts; i++) {
+		if (make_frame(whole + totalSize, music + i * samples) !=
+		    (ssize_t)frame_len)
+			return -1;
+		totalSize += frame_len;
+	}
+	readTime = (time_t)(numpkts * readsize) * 1000000 / 2 / global_chan /
+	    (time_t)frequency;
 	stream_silent = silent;
-
 	myHeader.numFrames = (uint8_t)numpkts;
-	whole = malloc(totalSize);
-	if (whole == NULL)
-		return -1;
-
 	memcpy(whole, &myHeader, sizeof(myHeader));
-	offset = sizeof(myHeader);
-
-	memcpy(whole + offset, frameData, (size_t)next_pkt);
-	free(frameData);
 
 	/* Wait if necessary to avoid rapid playback. */
 	gettimeofday(&myTime, NULL);
@@ -936,10 +932,8 @@ send_again:
 	}
 
 	seqnumber++;
-	ts += (1000000 * (size_t)(global_blocks * global_bands)
-	    / frequency) * (size_t)numpkts;
-
-	free(whole);
+	/* RTP runs at the sample rate, not in microseconds. */
+	ts += (uint32_t)(global_blocks * global_bands) * (uint32_t)numpkts;
 
 	return len;
 }
