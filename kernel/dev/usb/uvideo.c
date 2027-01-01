@@ -1184,7 +1184,11 @@ uvideo_stream_init_desc(struct uvideo_stream *vs,
 					mutex_init(&bx->bx_lock,
 					  MUTEX_DEFAULT, IPL_NONE);
 				}
-			} else if (xfer_type == UE_ISOCHRONOUS) {
+			} else if (xfer_type == UE_ISOCHRONOUS &&
+			    xfer_dir == UE_DIR_IN) {
+				/* The transfer state shares storage with bulk. */
+				if (vs->vs_xfer_type == UE_BULK)
+					break;
 				ix = &vs->vs_xfer.isoc;
 				for (i = 0; i < UVIDEO_NXFERS; i++) {
 					ix->ix_i[i].i_ix = ix;
@@ -1295,6 +1299,9 @@ uvideo_stream_free(struct uvideo_stream *vs)
 					  entries);
 			kmem_free(alt, sizeof(*alt));
 		}
+	} else if (vs->vs_xfer_type == UE_BULK) {
+		cv_destroy(&vs->vs_xfer.bulk.bx_cv);
+		mutex_destroy(&vs->vs_xfer.bulk.bx_lock);
 	}
 
 	/* free linked-list of formats and pixel formats */
