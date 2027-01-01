@@ -2350,15 +2350,22 @@ xhci_rt_pause(struct xhci_softc *sc)
 }
 
 static void
-xhci_rt_kick(struct xhci_softc *sc, struct xhci_slot *xs, int want)
+xhci_rt_kick_locked(struct xhci_softc *sc, struct xhci_slot *xs, int want)
 {
-	mutex_enter(&sc->sc_intr_lock);
+	KASSERT(mutex_owned(&sc->sc_intr_lock));
 	if (!sc->sc_rt_paused && !sc->sc_dying &&
 	    xs->xs_dev != NULL && xs->xs_rt_init) {
 		/* An idle scan must not overwrite an already requested wake. */
 		xs->xs_rt_want = MAX(xs->xs_rt_want, want);
 		xhci_rt_queue(sc, xs);
 	}
+}
+
+static void
+xhci_rt_kick(struct xhci_softc *sc, struct xhci_slot *xs, int want)
+{
+	mutex_enter(&sc->sc_intr_lock);
+	xhci_rt_kick_locked(sc, xs, want);
 	mutex_exit(&sc->sc_intr_lock);
 }
 
@@ -2417,23 +2424,22 @@ xhci_rt_reconcile(struct xhci_softc *sc, int flags)
 static void
 xhci_rt_doorbell(struct xhci_softc *sc, struct xhci_slot *xs, u_int dci)
 {
-	bool blocked, defer, resume = false;
+	bool blocked, defer;
 
 	mutex_enter(&sc->sc_intr_lock);
 	blocked = sc->sc_suspender != NULL || sc->sc_resume_failed;
 	defer = blocked || xs->xs_suspended || xs->xs_resuming;
 	if (defer) {
 		xs->xs_dbpending |= 1u << dci;
-		resume = !blocked && !sc->sc_rt_paused &&
-		    xs->xs_suspended && !xs->xs_resuming;
-		if (resume)
+		if (!blocked && !sc->sc_rt_paused &&
+		    xs->xs_suspended && !xs->xs_resuming) {
 			xs->xs_resuming = true;
+			xhci_rt_kick_locked(sc, xs, 2);
+		}
 	}
 	if (!defer)
 		xhci_db_write_4(sc, XHCI_DOORBELL(xs->xs_idx), dci);
 	mutex_exit(&sc->sc_intr_lock);
-	if (resume)
-		xhci_rt_kick(sc, xs, 2);
 }
 
 static void
@@ -3036,12 +3042,10 @@ xhci_rt_portchange(struct xhci_softc *sc, u_int ctlrport)
 	uint32_t v;
 	int i;
 
+	/* Keep slot selection and wake admission atomic with pause and unbind. */
 	mutex_enter(&sc->sc_intr_lock);
-	if (sc->sc_rt_paused) {
-		mutex_exit(&sc->sc_intr_lock);
-		return;
-	}
-	mutex_exit(&sc->sc_intr_lock);
+	if (sc->sc_rt_paused || sc->sc_dying)
+		goto out;
 	for (i = 1; i <= sc->sc_maxslots; i++) {
 		xs = &sc->sc_slots[i];
 		if (xs->xs_idx == 0 || !xs->xs_rt_init ||
@@ -3049,26 +3053,24 @@ xhci_rt_portchange(struct xhci_softc *sc, u_int ctlrport)
 			continue;
 		if (!xs->xs_suspended) {
 			/* Newer than a refusal a task may be deciding now. */
-			mutex_enter(&sc->sc_intr_lock);
 			xs->xs_rt_gen++;
 			if (xs->xs_dormant)
 				xhci_rt_idle_arm_locked(sc, xs);
-			mutex_exit(&sc->sc_intr_lock);
-			return;
+			break;
 		}
 		if (xs->xs_resuming)
-			return;
+			break;
 		v = xhci_op_read_4(sc, XHCI_PORTSC(ctlrport));
 		if (XHCI_PS_PLS_GET(v) == XHCI_PS_PLS_RESUME ||
 		    XHCI_PS_PLS_GET(v) == XHCI_PS_PLS_U0) {
-			mutex_enter(&sc->sc_intr_lock);
 			xs->xs_resuming = true;
 			sc->sc_rt_wakes++;
-			mutex_exit(&sc->sc_intr_lock);
-			xhci_rt_kick(sc, xs, 2);
+			xhci_rt_kick_locked(sc, xs, 2);
 		}
-		return;
+		break;
 	}
+out:
+	mutex_exit(&sc->sc_intr_lock);
 }
 
 static int
