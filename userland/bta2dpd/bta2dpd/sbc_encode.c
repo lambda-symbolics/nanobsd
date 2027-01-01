@@ -56,7 +56,6 @@ static size_t sbc_encode(int16_t *, int32_t *);
 static void calc_bitneed(void);
 static ssize_t get_bits(uint8_t *, int, uint32_t *);
 static ssize_t move_bits(uint8_t *, int, uint32_t);
-static ssize_t move_bits_crc(uint8_t *, int, uint32_t);
 static size_t sbc_decode(int32_t *, int16_t *);
 
 uint32_t scalefactor[2][8];
@@ -390,22 +389,13 @@ get_bits(uint8_t *data, int numbits, uint32_t *sample)
 	}
 
 	if (numbits == 0) {
-		if (cache_pos >= 8) { 
-			cache_pos -= 8;
-			tmp_cache = cache >> cache_pos;
-			*sample = (uint32_t)tmp_cache;
-			written--;
-		}
-		if (cache_pos) {
-			*sample = (uint32_t)cache;
-			written--;
-		}
+		/* The final byte, including padding, was already counted. */
 		cache = 0;
 		cache_pos = 0;
 	} else {
 		cache_pos -= numbits;
-		tmp_cache = cache & __BITS((uintmax_t)(numbits + cache_pos),
-		    (uintmax_t)cache_pos); 
+		tmp_cache = cache & __BITS((uintmax_t)(numbits + cache_pos - 1),
+		    (uintmax_t)cache_pos);
 		cache &= ~tmp_cache;
 		tmp_cache >>= cache_pos;
 		*sample = (uint32_t)tmp_cache;
@@ -422,60 +412,20 @@ move_bits(uint8_t *data, int numbits, uint32_t sample)
 	ssize_t written = 0;
 
 	if (numbits == 0) {
-		while (cache_pos >= 8) { 
-			cache_pos -= 8;
-			tmp_cache = (uint8_t)(cache >> cache_pos);
-			*data++ = tmp_cache;
+		if (cache_pos) {
+			*data = (uint8_t)(cache << (8 - cache_pos));
 			written++;
 		}
-		if (cache_pos)
-			*data = (uint8_t)cache;
 		cache = 0;
 		cache_pos = 0;
 	} else {
 		cache_pos += numbits;
 		cache <<= numbits;
-		cache |= sample & __BITS((uintmax_t)numbits, 0); 
+		cache |= sample & __BITS((uintmax_t)numbits - 1, 0);
 		while (cache_pos >= 8) {
 			cache_pos -= 8;
 			tmp_cache = (uint8_t)(cache >> cache_pos);
 			*data++ = tmp_cache;
-			written++;
-		}
-	}
-	return written;
-}
-
-ssize_t
-move_bits_crc(uint8_t *data, int numbits, uint32_t sample)
-{
-	static uint64_t cache = 0;
-	static int cache_pos = 0;
-	uint8_t tmp_cache;
-	ssize_t written = 0;
-
-	if (numbits > 8 || numbits < 0)
-		return 0;
-
-	if (numbits == 0) {
-		while  (cache_pos >= 8) { 
-			cache_pos -= 8;
-			tmp_cache = (uint8_t)(cache >> cache_pos);
-			*data++ = tmp_cache;
-			written++;
-		}
-		if (cache_pos)
-			*data = (uint8_t)cache;
-		cache = 0;
-		cache_pos = 0;
-	} else {
-		cache_pos += numbits;
-		cache <<= numbits;
-		cache |= sample & __BITS((uintmax_t)numbits, 0); 
-		if (cache_pos >= 8) {
-			cache_pos -= 8;
-			tmp_cache = (uint8_t)(cache >> cache_pos);
-			*data = tmp_cache;
 			written++;
 		}
 	}
@@ -739,25 +689,20 @@ make_crc(uint8_t config)
 	uint8_t *dataStart = data;
 	uint8_t *crcData = data;
 
+	crcData += move_bits(crcData, 8, config);
+	crcData += move_bits(crcData, 8, global_bitpool);
+	if (global_mode == MODE_JOINT)
+		crcData += move_bits(crcData, global_bands, join);
 
-	crcData += move_bits_crc(crcData, 8, config);
-	crcData += move_bits_crc(crcData, 8, global_bitpool);
-	if (global_mode == MODE_JOINT) {
-		if (global_bands == 8)
-			crcData += move_bits_crc(crcData, 8, join);
-		else
-			crcData += move_bits_crc(crcData, 4, join);
-	}
-
-	for(i = 0; i < global_chan; i++) {
+	for (i = 0; i < global_chan; i++) {
 		for (j = 0; j < global_bands; j++)
-			crcData += move_bits_crc(crcData, 4, scalefactor[i][j]);
+			crcData += move_bits(crcData, 4, scalefactor[i][j]);
 	}
 
 	crc = Crc8(0xf, data, 8, (crcData - dataStart));
 
 	if (global_mode == MODE_JOINT && global_bands == 4) {
-		move_bits_crc(crcData, 0, 0);
+		move_bits(crcData, 0, 0);
 		crc = Crc8(crc, crcData, 4, 1);
 	}
 
@@ -1112,11 +1057,12 @@ parseFrame(uint8_t *myFrame, int16_t *pcm)
 	if (global_mode == MODE_MONO)
 		global_chan = 1;
 
-	if (global_mode == MODE_JOINT && global_bands == 8)
-		myFrame += get_bits(myFrame, 8, (uint32_t *)&join);
-	else if (global_mode == MODE_JOINT && global_bands == 4)
-		myFrame += get_bits(myFrame, 4, (uint32_t *)&join);
-	else
+	if (global_mode == MODE_JOINT) {
+		uint32_t mask;
+
+		myFrame += get_bits(myFrame, global_bands, &mask);
+		join = (uint8_t)mask;
+	} else
 		join = 0;
 
 	for(i = 0; i < global_chan; i++) {
@@ -1127,8 +1073,10 @@ parseFrame(uint8_t *myFrame, int16_t *pcm)
 	}
 
 	blkCrc = make_crc(config);
-	if (blkCrc != myCrc)
+	if (blkCrc != myCrc) {
+		get_bits(myFrame, 0, NULL);
 		return 0;
+	}
 
 	calc_bitneed();
 	i = 0;
