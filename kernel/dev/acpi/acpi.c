@@ -570,6 +570,8 @@ acpi_attach(device_t parent, device_t self, void *aux)
 
 	SIMPLEQ_INIT(&sc->sc_head);
 
+	mutex_init(&acpi_freeze_mtx, MUTEX_DEFAULT, IPL_NONE);
+	cv_init(&acpi_freeze_cv, "s2idlrq");
 	acpi_softc = sc;
 
 	if (pmf_device_register(self, acpi_suspend, acpi_resume) != true)
@@ -3204,6 +3206,33 @@ acpi_s0_freeze_test(void)
 		    li + 5 < __arraycount(ltrtab) ? (uint32_t)ltrv[li+5] : 0);
 }
 
+/* Both sysctls share a single worker and a single outstanding request. */
+static int
+acpi_freeze_request(int mode)
+{
+	int error = 0;
+
+	mutex_enter(&acpi_freeze_mtx);
+	if (acpi_freeze_busy) {
+		error = EBUSY;
+		goto out;
+	}
+	if (!acpi_freeze_thread_started) {
+		error = kthread_create(PRI_NONE, KTHREAD_MPSAFE, NULL,
+		    acpi_freeze_thread, NULL, NULL, "s2idle");
+		if (error)
+			goto out;
+		acpi_freeze_thread_started = 1;
+	}
+	acpi_freeze_mode = mode;
+	acpi_freeze_busy = 1;
+	acpi_freeze_req = 1;
+	cv_signal(&acpi_freeze_cv);
+out:
+	mutex_exit(&acpi_freeze_mtx);
+	return error;
+}
+
 static int
 sysctl_hw_acpi_s0freeze(SYSCTLFN_ARGS)
 {
@@ -3218,27 +3247,7 @@ sysctl_hw_acpi_s0freeze(SYSCTLFN_ARGS)
 	err = sysctl_lookup(SYSCTLFN_CALL(&node));
 	if (err || newp == NULL)
 		return err;
-	if (t != 0) {
-		acpi_freeze_mode = t;
-		if (acpi_freeze_thread_started == 0) {
-			mutex_init(&acpi_freeze_mtx, MUTEX_DEFAULT, IPL_NONE);
-			cv_init(&acpi_freeze_cv, "s2idlrq");
-			if (kthread_create(PRI_NONE, KTHREAD_MPSAFE, NULL,
-			    acpi_freeze_thread, NULL, NULL, "s2idle") == 0)
-				acpi_freeze_thread_started = 1;
-			else {
-				cv_destroy(&acpi_freeze_cv);
-				mutex_destroy(&acpi_freeze_mtx);
-			}
-		}
-		if (acpi_freeze_thread_started != 0) {
-			mutex_enter(&acpi_freeze_mtx);
-			acpi_freeze_req = 1;
-			cv_signal(&acpi_freeze_cv);
-			mutex_exit(&acpi_freeze_mtx);
-		}
-	}
-	return 0;
+	return t != 0 ? acpi_freeze_request(t) : 0;
 }
 
 /*
@@ -3628,7 +3637,7 @@ sysctl_hw_acpi_adr_group(SYSCTLFN_ARGS)
 	/* Off again is a retry; on again changes nothing. */
 	if (t == 0 && *ag->ag_requested == 0)
 		return 0;
-	if (acpi_freeze_active)
+	if (acpi_freeze_in_progress())
 		return EBUSY;
 	*ag->ag_requested = t;
 	acpi_adr_power(acpi_softc, ag->ag_what, ag->ag_table, ag->ag_n,
@@ -4011,7 +4020,6 @@ acpi_freeze_thread(void *arg)
 		while (acpi_freeze_req == 0)
 			cv_wait(&acpi_freeze_cv, &acpi_freeze_mtx);
 		acpi_freeze_req = 0;
-		acpi_freeze_busy = 1;
 		mutex_exit(&acpi_freeze_mtx);
 
 		if (acpi_freeze_mode)
@@ -4059,7 +4067,7 @@ sysctl_hw_acpi_freeze(SYSCTLFN_ARGS)
 	if (acpi_softc == NULL)
 		return ENOSYS;
 
-	t = acpi_freeze_busy || acpi_freeze_req;
+	t = acpi_freeze_busy;
 	node = *rnode;
 	node.sysctl_data = &t;
 
@@ -4068,31 +4076,5 @@ sysctl_hw_acpi_freeze(SYSCTLFN_ARGS)
 	if (err || newp == NULL)
 		return err;
 
-	if (t != 0) {
-		acpi_freeze_mode = 0;
-		if (acpi_freeze_thread_started == 0) {
-			mutex_init(&acpi_freeze_mtx, MUTEX_DEFAULT, IPL_NONE);
-			cv_init(&acpi_freeze_cv, "s2idlrq");
-			if (kthread_create(PRI_NONE, KTHREAD_MPSAFE, NULL,
-			    acpi_freeze_thread, NULL, NULL, "s2idle") == 0)
-				acpi_freeze_thread_started = 1;
-			else {
-				cv_destroy(&acpi_freeze_cv);
-				mutex_destroy(&acpi_freeze_mtx);
-			}
-		}
-		if (acpi_freeze_thread_started != 0) {
-			mutex_enter(&acpi_freeze_mtx);
-			if (acpi_freeze_busy || acpi_freeze_req) {
-				mutex_exit(&acpi_freeze_mtx);
-				return EBUSY;
-			}
-			acpi_freeze_req = 1;
-			acpi_freeze_busy = 1;
-			cv_signal(&acpi_freeze_cv);
-			mutex_exit(&acpi_freeze_mtx);
-		}
-	}
-
-	return 0;
+	return t != 0 ? acpi_freeze_request(0) : 0;
 }
