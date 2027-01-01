@@ -107,22 +107,26 @@ i915drmkms_sysctl_rpm(SYSCTLFN_ARGS)
 	if (val == lispbsd_i915rpm)
 		return 0;
 
-	/* leaving D3 -> restore D0 first */
-	if (lispbsd_i915rpm == 2 && val < 2)
-		pci_set_powerstate(sc->sc_pa.pa_pc, sc->sc_pa.pa_tag,
+	/* Record each completed step, so a failed transition can be retried.
+	 * Never run the driver's resume MMIO if PCI failed to restore D0. */
+	if (lispbsd_i915rpm == 2) {
+		error = pci_set_powerstate(sc->sc_pa.pa_pc, sc->sc_pa.pa_tag,
 		    PCI_PMCSR_STATE_D0);
-	/* entering runtime suspend from active */
-	if (lispbsd_i915rpm == 0 && val >= 1) {
+		if (error)
+			return error;
+		lispbsd_i915rpm = 1;
+	} else if (lispbsd_i915rpm == 0) {
 		error = i915_lispbsd_rpm_suspend(sc->sc_drm_dev);
 		if (error)
 			return -error;
+		lispbsd_i915rpm = 1;
 	}
-	/* entering D3 */
-	if (val == 2 && lispbsd_i915rpm < 2)
-		pci_set_powerstate(sc->sc_pa.pa_pc, sc->sc_pa.pa_tag,
+	if (val == 2) {
+		error = pci_set_powerstate(sc->sc_pa.pa_pc, sc->sc_pa.pa_tag,
 		    PCI_PMCSR_STATE_D3);
-	/* returning to active */
-	if (val == 0 && lispbsd_i915rpm >= 1) {
+		if (error)
+			return error;
+	} else if (val == 0) {
 		error = i915_lispbsd_rpm_resume(sc->sc_drm_dev);
 		if (error)
 			return -error;
