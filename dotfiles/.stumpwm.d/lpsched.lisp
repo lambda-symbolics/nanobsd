@@ -21,18 +21,15 @@
 
 (defun lpsched-send-fgpid (pid)
   "Send \"fgpid PID\" to lpschedd; 0 means nothing is focused.
-Connect the datagram socket then send: SOCKET-SEND's :ADDRESS wants an
-address *list*, and a bare path string makes it signal VALUES-LIST."
+Drop the hint rather than stall input if the daemon's queue is full."
   (when (find-package :sb-bsd-sockets)
     (ignore-errors
       (let ((sock (make-instance (intern "LOCAL-SOCKET" :sb-bsd-sockets)
                                  :type :datagram)))
         (unwind-protect
-             (progn
-               (funcall (intern "SOCKET-CONNECT" :sb-bsd-sockets)
-                        sock *lpsched-sock-path*)
-               (funcall (intern "SOCKET-SEND" :sb-bsd-sockets)
-                        sock (format nil "fgpid ~D~%" pid) nil))
+             (funcall (intern "SOCKET-SEND" :sb-bsd-sockets)
+                      sock (format nil "fgpid ~D~%" pid) nil
+                      :address (list *lpsched-sock-path*) :dontwait t)
           (funcall (intern "SOCKET-CLOSE" :sb-bsd-sockets) sock))))))
 
 (defun lpsched-focus-hook (new-window old-window)
