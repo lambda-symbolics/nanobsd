@@ -878,11 +878,13 @@ int intel_rps_set(struct intel_rps *rps, u8 val)
 		if (err)
 			return err;
 
-		/*
-		 * Make sure we continue to get interrupts
-		 * until we hit the minimum or maximum frequencies.
-		 */
-		if (INTEL_GEN(rps_to_i915(rps)) >= 6) {
+		/* Unpark masks the PM events before starting the timer.
+		 * Software sampling needs no further interrupt programming. */
+		if (
+#ifdef __NetBSD__
+		    !rps->lispbsd_timer_on &&
+#endif
+		    INTEL_GEN(rps_to_i915(rps)) >= 6) {
 			struct intel_uncore *uncore = rps_to_uncore(rps);
 
 			set(uncore,
