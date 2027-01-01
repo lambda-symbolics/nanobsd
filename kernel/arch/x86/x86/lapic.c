@@ -638,8 +638,8 @@ lapic_reset(void)
  *
  * lapic_oneshot(nticks)
  *	Count nticks periodic boundaries starting with the current interval.
- *	The caller must have interrupts disabled and be about to MWAIT with
- *	interrupts treated as break events.
+ *	Enter with interrupts disabled. Wait with MWAIT interrupt break or
+ *	call lapic_oneshot_halt() at IPL_HIGH.
  *
  * lapic_oneshot_done(nticks, &pending)
  *	Called after waking (still IF=0).  Restores periodic mode, returns how
@@ -650,6 +650,7 @@ lapic_reset(void)
  */
 bool lapic_oneshot(uint32_t);
 unsigned lapic_oneshot_done(uint32_t, int *);
+unsigned lapic_oneshot_halt(uint32_t, int *);
 
 /*
  * Leave an already pending periodic interrupt to deliver its own tick
@@ -699,6 +700,21 @@ lapic_oneshot(uint32_t nticks)
 	return true;
 }
 
+/*
+ * HLT needs interrupts enabled. At IPL_HIGH, the LAPIC timer interrupt
+ * is acknowledged and deferred in ci_ipending until the caller lowers
+ * IPL after replay. Keep the wait and its accounting in the same kernel
+ * so that cidle can detect kernels without deferred timer support.
+ */
+unsigned
+lapic_oneshot_halt(uint32_t nticks, int *pendingp)
+{
+	KASSERT(curcpu()->ci_ilevel == IPL_HIGH);
+	x86_stihlt();
+	x86_disable_intr();
+	return lapic_oneshot_done(nticks, pendingp);
+}
+
 unsigned
 lapic_oneshot_done(uint32_t nticks, int *pendingp)
 {
@@ -733,7 +749,8 @@ lapic_oneshot_done(uint32_t nticks, int *pendingp)
 		now = t0 + (cpu_counter() - t0) / 2;
 	} else
 		lapic_writereg(LAPIC_ICR_TIMER, lapic_tval);
-	pending = (lapic_readreg(irr) & (1u << (LAPIC_TIMER_VECTOR % 32))) != 0;
+	pending = (lapic_readreg(irr) & (1u << (LAPIC_TIMER_VECTOR % 32))) != 0 ||
+	    (ci->ci_ipending & (1ULL << LIR_TIMER)) != 0;
 
 	carried = (idx < MAXCPUS) ? lapic_tlstate[idx].frac : 0;
 	if (tsc_hz != 0 && idx < MAXCPUS) {
