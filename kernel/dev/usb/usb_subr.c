@@ -287,10 +287,12 @@ usbd_reset_port(struct usbd_device *dev, int port, usb_port_status_t *ps)
 	DPRINTFN(1, "port %jd reset done, error=%jd", port, err, 0, 0);
 	if (err)
 		return err;
-	n = 10;
-	do {
-		/* Wait for device to recover from reset. */
-		usbd_delay_ms(dev, USB_PORT_RESET_DELAY);
+	/*
+	 * LispBSD: The status is read before the first wait.  The root hub of
+	 * xhci(4) completes the request only after the reset, so the wait of
+	 * USB_PORT_RESET_DELAY is not needed there.
+	 */
+	for (n = 0;; n++) {
 		err = usbd_get_port_status(dev, port, ps);
 		if (err) {
 			DPRINTF("get status failed %jd", err, 0, 0, 0);
@@ -299,9 +301,13 @@ usbd_reset_port(struct usbd_device *dev, int port, usb_port_status_t *ps)
 		/* If the device disappeared, just give up. */
 		if (!(UGETW(ps->wPortStatus) & UPS_CURRENT_CONNECT_STATUS))
 			return USBD_NORMAL_COMPLETION;
-	} while ((UGETW(ps->wPortChange) & UPS_C_PORT_RESET) == 0 && --n > 0);
-	if (n == 0)
-		return USBD_TIMEOUT;
+		if (UGETW(ps->wPortChange) & UPS_C_PORT_RESET)
+			break;
+		if (n == 10)
+			return USBD_TIMEOUT;
+		/* Wait for device to recover from reset. */
+		usbd_delay_ms(dev, USB_PORT_RESET_DELAY);
+	}
 	err = usbd_clear_port_feature(dev, port, UHF_C_PORT_RESET);
 #ifdef USB_DEBUG
 	if (err)

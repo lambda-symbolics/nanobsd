@@ -135,6 +135,11 @@ __KERNEL_RCSID(0, "$NetBSD: subr_autoconf.c,v 1.314 2023/07/18 11:57:37 riastrad
 /* LispBSD: The value of the cycle counter at the kernel entry, subr_prf.c. */
 extern uint64_t lispbsd_tsc_entry;
 
+/* LispBSD: The early boot steps recorded by lispbsd_bootstep(), subr_prf.c. */
+extern const char *lispbsd_bootstep_name[];
+extern uint64_t lispbsd_bootstep_tsc[];
+extern unsigned lispbsd_bootsteps;
+
 /*
  * LispBSD: Returns the number of milliseconds since START, a value of the
  * cycle counter.  Returns 0 if the counter or its frequency is unknown.  The
@@ -155,7 +160,7 @@ config_elapsed_ms(uint64_t start)
  * LispBSD: Print the name of DEV and the duration of its attach function if
  * the function ran for CONFIG_SLOW_MS or longer.  START is the value of the
  * cycle counter before the call.  For the root device, also print the time
- * from the CPU reset to the kernel entry.
+ * from the CPU reset to the kernel entry and the end of each early boot step.
  */
 static void
 config_attach_report(device_t dev, uint64_t start)
@@ -167,9 +172,17 @@ config_attach_report(device_t dev, uint64_t start)
 	if (ms >= CONFIG_SLOW_MS)
 		aprint_verbose("autoconf: %s attached in %" PRIu64 " ms\n",
 		    device_xname(dev), ms);
-	if (device_parent(dev) == NULL && lispbsd_tsc_entry != 0 && freq != 0)
+	if (device_parent(dev) == NULL && lispbsd_tsc_entry != 0 && freq != 0) {
+		unsigned i;
+
 		aprint_verbose("LispBSD: the kernel started %" PRIu64 " ms "
 		    "after the CPU reset\n", lispbsd_tsc_entry * 1000 / freq);
+		for (i = 0; i < lispbsd_bootsteps; i++)
+			aprint_verbose("LispBSD: %s ended %" PRIu64 " ms after "
+			    "the kernel entry\n", lispbsd_bootstep_name[i],
+			    (lispbsd_bootstep_tsc[i] - lispbsd_tsc_entry) *
+			    1000 / freq);
+	}
 }
 
 /*

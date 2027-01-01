@@ -524,8 +524,10 @@ com1	at isa? port 0x2f8 irq 3
 lpt*	at puc? port ?			# || ports on "universal" comm boards
 
 # ISA parallel printer interfaces
-lpt0	at isa? port 0x378 irq 7	# standard PC parallel ports
-lpt1	at isa? port 0x278
+# LispBSD: The ThinkPad X1 Nano has no parallel port.  The two probes took
+# 84 ms at each boot.
+#lpt0	at isa? port 0x378 irq 7	# standard PC parallel ports
+#lpt1	at isa? port 0x278
 
 # Hardware monitors
 

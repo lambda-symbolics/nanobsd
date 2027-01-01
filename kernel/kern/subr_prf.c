@@ -73,11 +73,45 @@ __KERNEL_RCSID(0, "$NetBSD: subr_prf.c,v 1.203 2023/08/29 21:23:14 andvar Exp $"
 #if defined(__HAVE_CPU_COUNTER) && !defined(_RUMPKERNEL)
 #include <machine/cpu_counter.h>
 
+/* LispBSD: The number of early boot steps that are recorded. */
+#define	LISPBSD_BOOTSTEPS	16
+
 /*
  * LispBSD: The value of the cycle counter at the kernel entry, set by the
  * machine-dependent start code.  0 means that the value is unknown.
  */
 uint64_t lispbsd_tsc_entry;
+
+/*
+ * LispBSD: The frequency of the cycle counter before the CPU attaches, set
+ * by the machine-dependent start code.  0 means that it is unknown.
+ */
+uint64_t lispbsd_tsc_early_freq;
+
+/*
+ * LispBSD: The names and the cycle counter values of the early boot steps,
+ * recorded by lispbsd_bootstep().
+ */
+const char *lispbsd_bootstep_name[LISPBSD_BOOTSTEPS];
+uint64_t lispbsd_bootstep_tsc[LISPBSD_BOOTSTEPS];
+unsigned lispbsd_bootsteps;
+
+void	lispbsd_bootstep(const char *);
+
+/*
+ * LispBSD: Record the end of the boot step NAME with the value of the cycle
+ * counter.  Steps after the first LISPBSD_BOOTSTEPS are not recorded.
+ */
+void
+lispbsd_bootstep(const char *name)
+{
+
+	if (lispbsd_bootsteps < LISPBSD_BOOTSTEPS) {
+		lispbsd_bootstep_name[lispbsd_bootsteps] = name;
+		lispbsd_bootstep_tsc[lispbsd_bootsteps] = cpu_counter();
+		lispbsd_bootsteps++;
+	}
+}
 #endif
 
 #include <net/if.h>
@@ -483,7 +517,10 @@ addtstamp(int flags, struct tty *tp)
 	 * then the time since the kernel entry, read from the cycle counter,
 	 * plus the 1 s at which the uptime clock starts.
 	 */
-	const uint64_t freq = cpu_hascounter() ? cpu_frequency(curcpu()) : 0;
+	uint64_t freq = cpu_hascounter() ? cpu_frequency(curcpu()) : 0;
+
+	if (freq == 0)
+		freq = lispbsd_tsc_early_freq;
 
 	if (cold && lispbsd_tsc_entry != 0 && freq != 0) {
 		const uint64_t t = cpu_counter() - lispbsd_tsc_entry;

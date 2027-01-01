@@ -101,6 +101,7 @@ __KERNEL_RCSID(0, "$NetBSD: cpu.c,v 1.214 2025/05/02 07:08:11 imil Exp $");
 #include <machine/mpconfig.h>		/* for mp_verbose */
 #include <machine/pcb.h>
 #include <machine/specialreg.h>
+#include <machine/cputypes.h>
 #include <machine/segments.h>
 #include <machine/gdt.h>
 #include <machine/mtrr.h>
@@ -1200,7 +1201,13 @@ mp_cpu_start(struct cpu_info *ci, paddr_t target)
 			    __func__);
 			return error;
 		}
-		delay_func(10000);
+		/*
+		 * LispBSD: As on Linux, Intel CPUs of family 6 do not need the
+		 * wait of 10 ms after INIT.  It costs 10 ms for each CPU.
+		 */
+		if (cpu_vendor != CPUVENDOR_INTEL ||
+		    CPUID_TO_FAMILY(curcpu()->ci_signature) != 6)
+			delay_func(10000);
 
 		error = x86_ipi_startup(ci->ci_cpuid, target / PAGE_SIZE);
 		if (error != 0) {

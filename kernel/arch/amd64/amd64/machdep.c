@@ -227,6 +227,9 @@ __KERNEL_RCSID(0, "$NetBSD: machdep.c,v 1.376.2.2 2026/07/19 15:57:26 martin Exp
 #include "isadma.h"
 #include "ksyms.h"
 
+/* LispBSD: Record the end of an early boot step, subr_prf.c. */
+void	lispbsd_bootstep(const char *);
+
 /* the following is used externally (sysctl_hw) */
 char machine[] = "amd64";		/* CPU "architecture" */
 char machine_arch[] = "x86_64";		/* machine == machine_arch */
@@ -736,11 +739,14 @@ struct pcb dumppcb;
 /* LISPBSD: shutdown breadcrumbs, kern_reboot.c */
 void	lispbsd_shutdown_mark(const char *, const char *);
 void	lispbsd_shutdown_disarm(void);
+int	lispbsd_shutdown_trace_level(void);
 
 void
 cpu_reboot(int howto, char *bootstr)
 {
 	static bool syncdone = false;
+	/* LispBSD: The boot flags, before boothowto becomes HOWTO. */
+	const int bootflags = boothowto;
 	int s = IPL_NONE;
 	__USE(s);	/* ugly otherwise */
 
@@ -828,7 +834,18 @@ haltsys:
 	}
 
 	printf("rebooting...\n");
-	if (cpureset_delay > 0)
+	/*
+	 * LispBSD: If the shutdown trace is on, the caches are written back,
+	 * so that the whole trace in the message buffer survives the reset.
+	 */
+	if (lispbsd_shutdown_trace_level() >= 1)
+		wbinvd();
+	/*
+	 * LispBSD: The wait lets a reader see the last messages.  On a silent
+	 * boot, the splash covers the messages, so there is no wait.
+	 */
+	if (cpureset_delay > 0 &&
+	    (bootflags & (AB_SILENT | AB_VERBOSE | AB_DEBUG)) != AB_SILENT)
 		delay(cpureset_delay * 1000);
 	cpu_reset();
 	for(;;) ;
@@ -1841,6 +1858,23 @@ init_x86_64(paddr_t first_avail)
 #endif
 
 	/*
+	 * LispBSD: The frequency of the cycle counter from CPUID leaf 0x15.
+	 * It is used for the time stamps in the message buffer until the CPU
+	 * attaches, subr_prf.c.  It stays 0 if the leaf does not contain the
+	 * frequency.
+	 */
+	if (cpu_info_primary.ci_max_cpuid >= 0x15) {
+		extern uint64_t lispbsd_tsc_early_freq;
+		uint32_t descs[4];
+
+		/* EAX and EBX are the ratio to the crystal, ECX the crystal. */
+		x86_cpuid(0x15, descs);
+		if (descs[0] != 0 && descs[1] != 0 && descs[2] != 0)
+			lispbsd_tsc_early_freq =
+			    (uint64_t)descs[2] * descs[1] / descs[0];
+	}
+
+	/*
 	 * Initialize MSRs on cpu0:
 	 *
 	 * - Enables SYSCALL/SYSRET.
@@ -1880,6 +1914,7 @@ init_x86_64(paddr_t first_avail)
 	pat_init(&cpu_info_primary);
 
 	consinit();	/* XXX SHOULD NOT BE DONE HERE */
+	lispbsd_bootstep("consinit");
 
 	/*
 	 * Initialize PAGE_SIZE-dependent variables.
@@ -1906,6 +1941,7 @@ init_x86_64(paddr_t first_avail)
 
 	/* Initialize the memory clusters (needed in pmap_bootstrap). */
 	init_x86_clusters();
+	lispbsd_bootstep("init_x86_clusters");
 #else
 	/* Parse Xen command line (replace bootinfo) */
 	xen_parse_cmdline(XEN_PARSE_BOOTFLAGS, NULL);
@@ -1920,6 +1956,7 @@ init_x86_64(paddr_t first_avail)
 	 * We must do this before loading pages into the VM system.
 	 */
 	pmap_bootstrap(VM_MIN_KERNEL_ADDRESS);
+	lispbsd_bootstep("pmap_bootstrap");
 
 	/*
 	 * Initialize RNG to get entropy ASAP either from CPU
@@ -1936,10 +1973,12 @@ init_x86_64(paddr_t first_avail)
 	 */
 	cpu_rng_init();
 	x86_rndseed();
+	lispbsd_bootstep("x86_rndseed");
 
 #ifndef XENPV
 	/* Internalize the physical pages into the VM system. */
 	init_x86_vm(avail_start);
+	lispbsd_bootstep("init_x86_vm");
 #else
 	physmem = xen_start_info.nr_pages;
 	uvm_page_physload(atop(avail_start), atop(avail_end),
@@ -1947,6 +1986,7 @@ init_x86_64(paddr_t first_avail)
 #endif
 
 	init_x86_msgbuf();
+	lispbsd_bootstep("init_x86_msgbuf");
 
 	kasan_init();
 	kcsan_init();
@@ -2128,6 +2168,7 @@ init_x86_64(paddr_t first_avail)
 
 	pcb->pcb_dbregs = NULL;
 	x86_dbregs_init();
+	lispbsd_bootstep("init_x86_64");
 }
 
 void

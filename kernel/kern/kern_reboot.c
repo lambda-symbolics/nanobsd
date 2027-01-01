@@ -93,6 +93,11 @@ volatile uint64_t lispbsd_shutdown_deadline;
 static const char *volatile lispbsd_shutdown_stage = "";
 static char	lispbsd_shutdown_what[64];
 static volatile u_int lispbsd_shutdown_fired;
+/*
+ * The boot flags at the start of the shutdown.  cpu_reboot() replaces
+ * boothowto with the flags of the reboot.
+ */
+static int	lispbsd_shutdown_boothowto;
 
 void	lispbsd_shutdown_mark(const char *, const char *);
 void	lispbsd_shutdown_disarm(void);
@@ -104,9 +109,12 @@ int
 lispbsd_shutdown_trace_level(void)
 {
 
+	const int flags = shutting_down ? lispbsd_shutdown_boothowto :
+	    boothowto;
+
 	if (lispbsd_shutdown_trace >= 0)
 		return lispbsd_shutdown_trace;
-	return (boothowto & (AB_VERBOSE | AB_DEBUG)) != 0 ? 2 : 0;
+	return (flags & (AB_VERBOSE | AB_DEBUG)) != 0 ? 2 : 0;
 }
 
 void
@@ -245,6 +253,7 @@ kern_reboot(int howto, char *bootstr)
 	while (l != NULL && l != curlwp) {
 		(void)kpause("reboot", true, 0, NULL);
 	}
+	lispbsd_shutdown_boothowto = boothowto;
 	shutting_down = 1;
 	if (panicstr == NULL)
 		lispbsd_shutdown_mark("kern_reboot", curproc->p_comm);

@@ -3797,7 +3797,13 @@ hdafg_hp_switch_init(struct hdafg_softc *sc)
 	cv_init(&sc->sc_jack_cv, "hdafghp");
 	sc->sc_jack_last = ~0U;	/* apply on the first poll */
 	sc->sc_jack_polling = true;
-	error = kthread_create(PRI_NONE, KTHREAD_MPSAFE, /*ci*/NULL,
+	/*
+	 * LispBSD: hdafg_detach joins the thread, so the thread must be
+	 * created joinable.  Otherwise the thread exits without a signal to
+	 * the join, and the detach waits forever.
+	 */
+	error = kthread_create(PRI_NONE, KTHREAD_MPSAFE | KTHREAD_MUSTJOIN,
+	    /*ci*/NULL,
 	    hdafg_hp_switch_thread, sc, &sc->sc_jack_thread,
 	    "%s hotplug detect", device_xname(sc->sc_dev));
 	if (error) {

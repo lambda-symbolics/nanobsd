@@ -200,25 +200,14 @@ pckbd_set_xtscancode(pckbport_tag_t kbctag, pckbport_slot_t kbcslot,
 	 */
 	xt = pckbport_xt_translation(kbctag, kbcslot, 1);
 	if (xt == 1) {
-		/* The 8042 is translating for us; use AT codes. */
-		cmd[0] = KBC_SETTABLE;
-		cmd[1] = 2;
-		res = pckbport_poll_cmd(kbctag, kbcslot, cmd, 2, 0, 0, 0);
-		if (res) {
-			u_char cmdb[1];
-			aprint_debug("%s: error setting scanset 2\n", __func__);
-			/*
-			 * XXX at least one keyboard is reported to lock up
-			 * if a "set table" is attempted, thus the "reset".
-			 * XXX ignore errors, scanset 2 should be
-			 * default anyway.
-			 */
-			cmdb[0] = KBC_RESET;
-			(void)pckbport_poll_cmd(kbctag, kbcslot, cmdb, 1, 1,
-			    0, 1);
-			pckbport_flush(kbctag, kbcslot);
-			res = 0;
-		}
+		/*
+		 * The 8042 is translating for us; use AT codes.
+		 *
+		 * LispBSD: As on Linux, the keyboard keeps the scan code set
+		 * that it has, which is set 2.  The command that selects set
+		 * 2, and the reset after the failed command, took 1.9 s on
+		 * the ThinkPad X1 Nano.
+		 */
 		if (id != NULL)
 			id->t_translating = 1;
 	} else if (xt == -1) {
@@ -341,6 +330,18 @@ pckbdprobe(device_t parent, cfdata_t cf, void *aux)
 
 	/* Flush any garbage. */
 	pckbport_flush(pa->pa_tag, pa->pa_slot);
+
+	/*
+	 * LispBSD: A keyboard that answers the ID command with a known ID is
+	 * not reset, as on Linux.  The reset of the keyboard in the ThinkPad
+	 * X1 Nano takes about 0.5 s.
+	 */
+	if (check_keyboard_by_id(pa)) {
+		pckbport_flush(pa->pa_tag, pa->pa_slot);
+		if (pckbd_set_xtscancode(pa->pa_tag, pa->pa_slot, NULL))
+			return 0;
+		return 2;
+	}
 
 	/* Reset the keyboard. */
 	cmd[0] = KBC_RESET;
