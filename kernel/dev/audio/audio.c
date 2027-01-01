@@ -6446,8 +6446,14 @@ audio_pmixer_halt(struct audio_softc *sc)
 	sc->sc_pbusy = false;
 	sc->sc_pmixer->hwbuf.head = 0;
 	sc->sc_pmixer->hwbuf.used = 0;
-	sc->sc_pmixer->mixseq = 0;
-	sc->sc_pmixer->hwseq = 0;
+	/*
+	 * On suspend or an idle stop, open tracks still refer to mixseq.
+	 * Account for the discarded blocks under the same lock as the
+	 * final interrupt.  Only the last close starts a new sequence.
+	 */
+	if (sc->sc_popens == 0)
+		sc->sc_pmixer->mixseq = 0;
+	sc->sc_pmixer->hwseq = sc->sc_pmixer->mixseq;
 	mutex_exit(sc->sc_intr_lock);
 
 	return error;
@@ -6509,7 +6515,6 @@ static void
 audio_idle_work(struct work *wk, void *arg)
 {
 	struct audio_softc *sc = arg;
-	audio_trackmixer_t *mixer;
 	audio_file_t *f;
 	bool busy;
 	int error;
@@ -6570,19 +6575,7 @@ audio_idle_work(struct work *wk, void *arg)
 		return;
 	}
 
-	mixer = sc->sc_pmixer;
-	mutex_enter(sc->sc_intr_lock);
-	error = sc->hw_if->halt_output(sc->hw_hdl);
-	sc->sc_pbusy = false;
-	mixer->hwbuf.head = 0;
-	mixer->hwbuf.used = 0;
-	/*
-	 * The discarded blocks were silence.  Keep mixseq: open tracks
-	 * remember the seq they were last mixed at, and drain waits for
-	 * hwseq to reach it.
-	 */
-	mixer->hwseq = mixer->mixseq;
-	mutex_exit(sc->sc_intr_lock);
+	error = audio_pmixer_halt(sc);
 	if (error)
 		audio_printf(sc, "halt_output failed: errno=%d (ignored)\n",
 		    error);
@@ -8603,26 +8596,7 @@ audio_suspend(device_t dv, const pmf_qual_t *qual)
 	audio_mixer_capture(sc);
 
 	if (sc->sc_pbusy) {
-		/*
-		 * LispBSD: keep the mixer's sequence across the suspend.
-		 * audio_pmixer_halt starts it again from 0, which is right
-		 * at the last close but not here: every open track remembers
-		 * the sequence it was last mixed at (track->seq), the mixer
-		 * skips a track whose seq is ahead of its own, and drain
-		 * waits for hwseq to reach it.  A stream playing at suspend
-		 * fell silent after the resume, its writer and its close
-		 * blocked, until the mixer had run as long again as it had
-		 * before (hours), and the stuck track kept the idle stop
-		 * from ever halting the mixer.  The blocks in the hardware
-		 * buffer are dropped, as stock did.
-		 */
-		uint64_t seq = sc->sc_pmixer->mixseq;
-
 		audio_pmixer_halt(sc);
-		mutex_enter(sc->sc_intr_lock);
-		sc->sc_pmixer->mixseq = seq;
-		sc->sc_pmixer->hwseq = seq;
-		mutex_exit(sc->sc_intr_lock);
 		/* Reuse this as need-to-restart flag while suspending */
 		sc->sc_pbusy = true;
 	}
