@@ -16,6 +16,21 @@
 #define _X86_LAPIC_TL_H_
 
 /*
+ * The first requested tick ends at the current periodic boundary. Deduct
+ * only progress in this interval, not fractional credit from past sleeps:
+ * a newly scheduled timeout must still get nticks - 1 full intervals.
+ */
+static inline uint32_t
+lapic_tl_deadline(uint32_t tval, uint32_t nticks, uint32_t used)
+{
+	uint64_t count = (uint64_t)tval * nticks;
+
+	if (count <= used)
+		return 1;
+	count -= used;
+	return count > UINT32_MAX ? UINT32_MAX : (uint32_t)count;
+}
+/*
  * TSC cycles -> LAPIC timer counts (at the timer's DIV1 rate), rounded down.
  * Splits the product so that hours of TSC delta cannot overflow 64 bits.
  */

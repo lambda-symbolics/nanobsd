@@ -539,6 +539,7 @@ uint32_t lapic_tval;
  */
 struct lapic_tlstate {
 	uint32_t	frac;
+	uint32_t	initial;	/* actual count for the no-TSC fallback */
 	uint64_t	entry_tsc;	/* TSC when the entry sample was taken */
 } __aligned(COHERENCY_UNIT);
 static struct lapic_tlstate lapic_tlstate[MAXCPUS];
@@ -636,9 +637,9 @@ lapic_reset(void)
  * LISPBSD tickless-idle support (used by the cidle(4) module).
  *
  * lapic_oneshot(nticks)
- *	Reprogram this CPU's LAPIC timer as a single-shot that fires after
- *	`nticks' hardclock periods.  The caller must have interrupts disabled
- *	and be about to MWAIT with interrupts treated as break events.
+ *	Count nticks periodic boundaries starting with the current interval.
+ *	The caller must have interrupts disabled and be about to MWAIT with
+ *	interrupts treated as break events.
  *
  * lapic_oneshot_done(nticks, &pending)
  *	Called after waking (still IF=0).  Restores periodic mode, returns how
@@ -651,12 +652,8 @@ bool lapic_oneshot(uint32_t);
 unsigned lapic_oneshot_done(uint32_t, int *);
 
 /*
- * Returns false, with the timer untouched, when a periodic timer interrupt
- * is already pending: lapic_oneshot_done() would then take that stale
- * IRR bit for the one-shot's own expiry and credit the whole requested
- * interval (up to the idle skip cap) for an idle period that MWAIT ends at
- * once.  The caller lets the pending interrupt deliver its hardclock
- * instead.
+ * Leave an already pending periodic interrupt to deliver its own tick
+ * rather than reprogramming the timer for an immediate wake.
  */
 bool
 lapic_oneshot(uint32_t nticks)
@@ -664,8 +661,7 @@ lapic_oneshot(uint32_t nticks)
 	struct cpu_info *ci = curcpu();
 	uint16_t irr = LAPIC_IRR + LAPIC_TIMER_VECTOR / 32 * 16;
 	u_int idx = ci->ci_index;
-	uint64_t count;
-	uint32_t ccr, used;
+	uint32_t count, ccr, used = 0;
 
 	if ((lapic_readreg(irr) & (1u << (LAPIC_TIMER_VECTOR % 32))) != 0)
 		return false;
@@ -694,14 +690,12 @@ lapic_oneshot(uint32_t nticks)
 		lapic_tlstate[idx].frac += used;
 	}
 
-	count = (uint64_t)lapic_tval * nticks;
-	if (count == 0)
-		count = 1;
-	if (count > 0xffffffffULL)
-		count = 0xffffffffULL;
+	count = lapic_tl_deadline(lapic_tval, nticks, used);
+	if (idx < MAXCPUS)
+		lapic_tlstate[idx].initial = count;
 	/* Mode changes preserve the DIV1 divisor set by lapic_reset(). */
 	lapic_writereg(LAPIC_LVT_TIMER, LAPIC_TIMER_VECTOR);
-	lapic_writereg(LAPIC_ICR_TIMER, (uint32_t)count);
+	lapic_writereg(LAPIC_ICR_TIMER, count);
 	return true;
 }
 
@@ -746,10 +740,10 @@ lapic_oneshot_done(uint32_t nticks, int *pendingp)
 		since = lapic_tl_counts(now - lapic_tlstate[idx].entry_tsc,
 		    tsc_hz, lapic_per_second);
 	} else {
-		/* Fallback (no TSC rate): the old inference from the timer. */
-		counted = (uint64_t)lapic_tval * nticks;
-		since = pending ? counted :
-		    (((uint64_t)rem <= counted) ? counted - rem : 0);
+		/* IRR may still be from the previous periodic interval. */
+		counted = idx < MAXCPUS ? lapic_tlstate[idx].initial :
+		    lapic_tl_deadline(lapic_tval, nticks, 0);
+		since = rem <= counted ? counted - rem : 0;
 	}
 	elapsed = lapic_tl_credit(carried, since, lapic_tval, pending, &frac,
 	    &manual);
