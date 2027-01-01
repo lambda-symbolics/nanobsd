@@ -20,6 +20,7 @@ struct audio_softc {
 	const struct ops *hw_if;
 	void *hw_hdl;
 	bool sc_pbusy, sc_rbusy, sc_exlock, sc_suspending, sc_dying;
+	int sc_popens;
 };
 typedef struct audio_softc *device_t;
 typedef int pmf_qual_t;
@@ -28,7 +29,11 @@ struct audio_info { int unused; };
 #define KASSERT(expr) assert(expr)
 #define TRACE(...) ((void)0)
 #define mutex_owned(lock) true
-#define mutex_enter(lock) ((void)0)
+static void audio_pintr(void *);
+static struct audio_softc *last_irq;
+#define mutex_enter(lock) do { \
+	if (last_irq) { audio_pintr(last_irq); last_irq = NULL; } \
+} while (0)
 #define mutex_exit(lock) ((void)0)
 #define audio_idle_wake(sc) ((void)0)
 #define audio_exlock_mutex_enter(sc) ((sc)->sc_exlock = true, 0)
@@ -81,6 +86,7 @@ exercise(bool active)
 {
 	audio_trackmixer_t m = { .frames_per_block = 1 };
 	struct audio_softc sc = { .sc_pmixer = &m, .hw_if = &cyclic };
+	sc.sc_popens = 1;
 	int stale = 0;
 	if (active) {
 		sc.sc_exlock = true;
@@ -90,6 +96,10 @@ exercise(bool active)
 		sc.sc_exlock = false;
 	}
 	uint64_t before = m.mixseq;
+	if (active) { /* One last completion before halt takes the lock. */
+		last_irq = &sc;
+		before++;
+	}
 	assert(audio_suspend(&sc, NULL));
 	assert(!running && m.hwbuf.used == 0 && m.hwseq == before);
 	assert(audio_resume(&sc, NULL));
@@ -112,7 +122,9 @@ exercise(bool active)
 		assert(m.hwseq == before + n);
 	}
 	sc.sc_exlock = true;
+	sc.sc_popens = 0;
 	assert(audio_pmixer_halt(&sc) == 0);
+	assert(m.mixseq == 0 && m.hwseq == 0);
 	printf("%s: primed %d blocks, stale at fetch %d/%d\n",
 	    active ? "active resume" : "idle resume + write", prime, stale, PERIODS);
 	return stale;
