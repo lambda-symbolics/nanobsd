@@ -4923,6 +4923,18 @@ iwx_rx_ba_session_expired(void *arg)
 	splx(s);
 }
 
+/*
+ * Use the whole ring for indexing.  The negotiated window need not
+ * divide the 4096 sequence space: e.g. with 48 slots, SN 4080 and 0
+ * would alias even though both can be in the same window.
+ */
+__CTASSERT(4096 % IEEE80211_BA_MAX_WINSZ == 0);
+static inline struct iwx_reorder_buf_entry *
+iwx_reorder_entry(struct iwx_rxba_data *rxba, uint16_t sn)
+{
+	return &rxba->entries[sn % IEEE80211_BA_MAX_WINSZ];
+}
+
 /* Hand frames up to nssn to net80211, in order; gaps are skipped. */
 static void
 iwx_release_frames(struct iwx_softc *sc, struct iwx_rxba_data *rxba,
@@ -4934,7 +4946,7 @@ iwx_release_frames(struct iwx_softc *sc, struct iwx_rxba_data *rxba,
 	struct mbuf *m;
 
 	while (IWX_SEQ_LT(ssn, nssn)) {
-		entry = &rxba->entries[ssn % buf->buf_size];
+		entry = iwx_reorder_entry(rxba, ssn);
 		while ((m = entry->frames) != NULL) {
 			entry->frames = m->m_nextpkt;
 			if (entry->frames == NULL)
@@ -4977,9 +4989,8 @@ iwx_reorder_timer_expired(void *arg)
 	if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0 &&
 	    rxba->baid != IWX_RX_REORDER_DATA_INVALID_BAID &&
 	    buf->num_stored != 0) {
-		for (i = 0; i < buf->buf_size; i++) {
-			if (rxba->entries[(buf->head_sn + i) % buf->buf_size]
-			    .frames != NULL)
+		for (i = 0; i < IEEE80211_BA_MAX_WINSZ; i++) {
+			if (iwx_reorder_entry(rxba, buf->head_sn + i)->frames)
 				last = i;
 		}
 		if (last >= 0) {
@@ -5102,7 +5113,7 @@ iwx_rx_reorder(struct iwx_softc *sc, struct mbuf *m, int chanidx,
 		return 0;
 	}
 
-	entry = &rxba->entries[sn % buf->buf_size];
+	entry = iwx_reorder_entry(rxba, sn);
 	if (entry->frames == NULL) {
 		/* the same for all A-MSDU subframes */
 		entry->chanidx = chanidx;
