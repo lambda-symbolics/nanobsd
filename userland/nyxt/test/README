@@ -43,6 +43,13 @@ on the laptop and run the scripts as root from there.
   one key at a time and checks that every key reaches the prompt while the
   prompt shows the other pages. It also checks the arrow keys, Return and
   Escape.
+- run-focus-test.sh starts Nyxt from the source with focus-test.lisp. The
+  test checks that C-l and C-t work in the page, in the status bar and in the
+  message bar, after a click on a bar and after Tab. It checks that C-M-down
+  moves the keyboard to the status bar, and that Shift+Left selects text in an
+  input. It also checks that C-t in a prompt opens no Firefox tab, and that
+  Nyxt shows the tab of a link with target _blank. The prefix key of the
+  headless Mahogany is s-z, as on the laptop.
 - run-panel-test.sh starts Nyxt from the source with panel-test.lisp. The test
   opens the buffer history panel and the Hotkeys panel. It checks the place
   and the width of each panel, the title bar of Nyxt in the panel, widening,
