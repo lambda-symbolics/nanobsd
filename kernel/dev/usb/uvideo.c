@@ -1777,6 +1777,7 @@ uvideo_stream_stop_xfer(struct uvideo_stream *vs)
 			 "waiting for thread to complete\n"));
 		mutex_enter(&bx->bx_lock);
 		atomic_store_relaxed(&bx->bx_running, false);
+		cv_signal(&bx->bx_cv);
 		thread = bx->bx_thread;
 		bx->bx_thread = NULL;
 		mutex_exit(&bx->bx_lock);
@@ -1988,6 +1989,7 @@ uvideo_stream_recv_bulk_transfer(void *addr)
 	struct uvideo_bulk_xfer *bx = &vs->vs_xfer.bulk;
 	usbd_status err;
 	uint32_t len;
+	int retry = 1;
 
 	DPRINTF(("uvideo_stream_recv_bulk_transfer: "
 		 "vs %p sc %p bx %p buffer %p\n", vs, vs->vs_parent, bx,
@@ -2000,10 +2002,17 @@ uvideo_stream_recv_bulk_transfer(void *addr)
 		    bx->bx_buffer, &len);
 
 		if (err == USBD_NORMAL_COMPLETION) {
+			retry = 1;
 			uvideo_stream_recv_process(vs, bx->bx_buffer, len);
 		} else {
 			DPRINTF(("uvideo_stream_recv_bulk_transfer: %s\n",
 				 usbd_errstr(err)));
+			/* A failed submission can return without sleeping. */
+			mutex_enter(&bx->bx_lock);
+			if (bx->bx_running)
+				cv_timedwait(&bx->bx_cv, &bx->bx_lock, retry);
+			mutex_exit(&bx->bx_lock);
+			retry = MIN(2 * retry, hz);
 		}
 	}
 
