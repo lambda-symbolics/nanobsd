@@ -48,6 +48,11 @@ typedef unsigned int u_int;
 #define HDAUDIO_UNSOLQ_LEN	32
 #define HDAUDIO_CMD_TIMEOUT	500
 #define HDAUDIO_CMD_SETTLE	100
+#define HDAUDIO_DEAD_MISSES	3
+#define HDAUDIO_DEAD_RETRY_MS	1000
+#define getticks()		((int)(now_ns / 1000000))
+#define mstohz(ms)		(ms)
+#define hda_print(...)		((void)0)
 
 struct rirb_entry {
 	uint32_t resp;
@@ -80,6 +85,8 @@ struct hdaudio_softc {
 struct hdaudio_codec {
 	struct hdaudio_softc *co_host;
 	u_int co_addr;
+	u_int co_misses;
+	int co_last_try;
 };
 
 struct hdaudio_stream {
@@ -90,6 +97,7 @@ struct hdaudio_stream {
 };
 
 static struct {
+	uint64_t cmd_skipped;
 	uint64_t cmd_timeouts, stale_replies, foreign_replies, unsol_events,
 	    unsol_dropped, stream_irqs, stream_late, stream_early, stream_laps,
 	    stream_fifoe, stream_dese, stream_spurious;
@@ -220,7 +228,7 @@ nanouptime(struct timespec *ts)
 	ts->tv_nsec = now_ns % 1000000000ULL;
 }
 
-#include "extracted.inc"
+#include <extracted.inc>
 
 /* --- tests ---------------------------------------------------------------- */
 
@@ -233,12 +241,15 @@ static int failures;
 } while (0)
 
 static struct hdaudio_softc sc;
-static struct hdaudio_codec codec0 = { &sc, 0 }, codec2 = { &sc, 2 };
+static struct hdaudio_codec codec0, codec2;
 
 static void
 reset_transport(void)
 {
 	memset(&sc, 0, sizeof(sc));
+	codec0 = (struct hdaudio_codec){ .co_host = &sc };
+	codec2 = (struct hdaudio_codec){ .co_host = &sc, .co_addr = 2 };
+	now_ns = 0;
 	sc.sc_corb = (struct hdaudio_dma){ corb, sizeof(corb), 0 };
 	sc.sc_rirb = (struct hdaudio_dma){ rirb, sizeof(rirb), 0 };
 	sc.sc_unsol_sih = &sc;
@@ -263,6 +274,21 @@ test_transport(void)
 	reset_transport();
 	err = hdaudio_command_locked(&codec0, 0x14, 0xf09, 0, &r);
 	CHECK(err == 0 && r == 0x1000, "normal command gets its reply (0x%x)", r);
+
+	reset_transport();
+	for (int i = 0; i < HDAUDIO_DEAD_MISSES; i++) {
+		reply_delay_us[i] = -1;
+		(void)hdaudio_command_locked(&codec2, 3, 0xf09, 0, &r);
+	}
+	uint64_t start = now_ns;
+	err = hdaudio_command_locked(&codec2, 3, 0xf09, 0, &r);
+	CHECK(err == ETIMEDOUT && now_ns == start && ncmd == HDAUDIO_DEAD_MISSES,
+	    "back off a silent codec without spinning or sending");
+	err = hdaudio_command_locked(&codec0, 0x14, 0xf09, 0, &r);
+	CHECK(err == 0, "other codec still answers during backoff");
+	now_ns += HDAUDIO_DEAD_RETRY_MS * 1000000ULL;
+	err = hdaudio_command_locked(&codec2, 3, 0xf09, 0, &r);
+	CHECK(err == 0 && codec2.co_misses == 0, "retry restores codec traffic");
 
 	/* A's reply comes 20 ms late: after A gave up and after B finished. */
 	reset_transport();
