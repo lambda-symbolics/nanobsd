@@ -4964,7 +4964,8 @@ iwx_release_frames(struct iwx_softc *sc, struct iwx_rxba_data *rxba,
 		}
 		ssn = (ssn + 1) & 0xfff;
 	}
-	buf->head_sn = nssn;
+	/* Firmware can report an older NSSN after a local timeout. */
+	buf->head_sn = ssn;
 
 	if (buf->num_stored == 0)
 		callout_stop(&rxba->reorder_timer);
@@ -5096,6 +5097,8 @@ iwx_rx_reorder(struct iwx_softc *sc, struct mbuf *m, int chanidx,
 	if (desc->status & htole32(IWX_RX_MPDU_RES_STATUS_DUPLICATE))
 		goto drop;
 	if (reorder_data & IWX_RX_MPDU_REORDER_BA_OLD_SN)
+		goto drop;
+	if (IWX_SEQ_LT(sn, buf->head_sn))
 		goto drop;
 
 	/* Release at once if nssn allows it and nothing is stored. */
