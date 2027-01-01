@@ -1,17 +1,45 @@
 #!/bin/sh
-# fztest.sh BF D3 SECONDS: one s2idle hold with Wi-Fi kept up; prints the hold summary.
+# Run one timed s2idle hold with Wi-Fi associated.
+set -e
 export PATH=/usr/local/bin:/sbin:/usr/sbin:/bin:/usr/bin:/usr/pkg/bin
-bf=$1 d3=$2 secs=${3:-120}
-sysctl -w hw.iwx.beacon_filter=$bf hw.acpi.sleep.idle_d3=$d3 >/dev/null
-sysctl -w hw.acpi.sleep.freeze_keep_net=1 hw.acpi.sleep.freeze_timeout=$secs >/dev/null
+usage() {
+	echo 'usage: fztest beacon_filter idle_d3 [seconds]' >&2
+	exit 2
+}
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage
+bf=$1 d3=$2 secs=${3-120}
+case $bf:$d3 in [01]:[01]) ;; *) usage ;; esac
+case $secs in ''|0*|*[!0-9]*) usage ;; esac
+[ "$secs" -le 2147483647 ] || usage
+
+old_bf=$(sysctl -n hw.iwx.beacon_filter)
+old_d3=$(sysctl -n hw.acpi.sleep.idle_d3)
+old_net=$(sysctl -n hw.acpi.sleep.freeze_keep_net)
+old_timeout=$(sysctl -n hw.acpi.sleep.freeze_timeout)
+restore() {
+	status=$?
+	trap '' HUP INT TERM
+	sysctl -w hw.acpi.sleep.freeze_timeout="$old_timeout" || status=1
+	sysctl -w hw.acpi.sleep.freeze_keep_net="$old_net" || status=1
+	if [ "$old_d3" != "$d3" ]; then
+		sysctl -w hw.acpi.sleep.idle_d3="$old_d3" || status=1
+	fi
+	sysctl -w hw.iwx.beacon_filter="$old_bf" || status=1
+	exit "$status"
+}
+trap 'restore >/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+sysctl -w hw.iwx.beacon_filter="$bf" >/dev/null
+sysctl -w hw.acpi.sleep.idle_d3="$d3" >/dev/null
+sysctl -w hw.acpi.sleep.freeze_keep_net=1 >/dev/null
+sysctl -w hw.acpi.sleep.freeze_timeout="$secs" >/dev/null
 sleep 10
 n=$(dmesg | wc -l)
-/usr/local/bin/s0ix suspend
+s0ix suspend
 sleep 5
 bat=$(envstat -d acpibat0 | awk '/discharge rate/ {print $3}')
-dmesg | tail -n +$((n+1)) | awk -v L="bf=$bf d3=$d3 ${secs}s" -v B="$bat" '
+dmesg | tail -n +$((n+1)) | awk -v L="bf=$bf d3=$d3 ${secs}s" -v B="$bat" -v S="$secs" '
     /hold pc10=/ {for(i=1;i<=NF;i++) if ($i ~ /^pc10=/) p=$i}
     /slp_s0 delta=/ {for(i=1;i<=NF;i++) if ($i ~ /^delta=/) d=substr($i,7)}
     /rapl_dE=/ {for(i=1;i<=NF;i++) if ($i ~ /^rapl_dE=/) e=substr($i,9)}
-    END {printf "%s: %s slp_s0 %.1f s, package %.3f W, battery after %s W\n", L, p, d/8197, e*61.035e-6/'$secs', B}'
-sysctl -w hw.acpi.sleep.freeze_keep_net=0 hw.acpi.sleep.freeze_timeout=0 >/dev/null
+    END {printf "%s: %s slp_s0 %.1f s, package %.3f W, battery after %s W\n", L, p, d/8197, e*61.035e-6/S, B}'
