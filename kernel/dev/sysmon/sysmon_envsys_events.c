@@ -750,17 +750,15 @@ sme_events_check(void *arg)
 	KASSERT(sme != NULL);
 
 	mutex_enter(&sme->sme_work_mtx);
-	if (sme->sme_busy > 0) {
-		log(LOG_WARNING, "%s: workqueue busy: updates stopped\n",
-		    sme->sme_name);
-		mutex_exit(&sme->sme_work_mtx);
-		return;
-	}
+	/* A slow refresh may span a poll. Skip that batch, not all polls. */
+	if (sme->sme_busy > 0)
+		goto reschedule;
 	LIST_FOREACH(see, &sme->sme_events_list, see_list) {
 		workqueue_enqueue(sme->sme_wq, &see->see_wk, NULL);
 		see->see_edata->flags |= ENVSYS_FNEED_REFRESH;
 		sme->sme_busy++;
 	}
+reschedule:
 	if (!sysmon_low_power)
 		sme_schedule_callout(sme);
 	mutex_exit(&sme->sme_work_mtx);
