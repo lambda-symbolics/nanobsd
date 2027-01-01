@@ -472,6 +472,8 @@ static void edge_cases(void)
 static void overlapping_targets(void)
 {
 	struct fake_object *common, *old, *new, *a;
+	int state;
+
 	reset(); common = object("COM", true, 1); old = object("OLD", true, 1);
 	new = object("NEW", true, 0); a = object("A", false, 15);
 	package(a, 0, common); package(a, 0, old);
@@ -479,6 +481,11 @@ static void overlapping_targets(void)
 	assert(acpi_power_set(a, 3));
 	assert(!strcmp(events, "NEW_ON A_PS3 OLD_OFF "));
 	assert(common->on_calls == 0 && common->off_calls == 0 && holds(common) == 1);
+	/* A D0-only rail is off by design. Only losing a D3 rail is cold. */
+	assert(acpi_power_get(a, &state) && state == ACPI_STATE_D3);
+	new->sta = 0;
+	assert(acpi_power_get(a, &state) && state == ACPI_STATE_D3_COLD);
+	new->sta = 1;
 	clear_events();
 	assert(acpi_power_set(a, 0));
 	assert(!strcmp(events, "OLD_ON A_PS0 NEW_OFF "));

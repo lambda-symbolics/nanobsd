@@ -560,9 +560,21 @@ acpi_power_get(ACPI_HANDLE handle, int *state)
 	rv = power_seed(dev);
 	if (ACPI_FAILURE(rv))
 		goto out;
-	rv = power_package(handle, ACPI_STATE_D0, &set);
-	if (ACPI_FAILURE(rv))
-		goto out;
+	/*
+	 * A D0-only rail may be off by design in D1 through D3hot. Check
+	 * the resources of the recorded state before inferring power loss.
+	 * With no such list, retain the original _PR0 loss check.
+	 */
+	if (dev->state > ACPI_STATE_D0 && dev->state <= ACPI_STATE_D3) {
+		rv = power_package(handle, dev->state, &set);
+		if (ACPI_FAILURE(rv))
+			goto out;
+	}
+	if (set == NULL) {
+		rv = power_package(handle, ACPI_STATE_D0, &set);
+		if (ACPI_FAILURE(rv))
+			goto out;
+	}
 	for (entry = set; entry != NULL; entry = entry->next) {
 		rv = power_sta(entry->res, &sta);
 		if (ACPI_FAILURE(rv))
