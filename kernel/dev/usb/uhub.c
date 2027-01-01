@@ -673,6 +673,8 @@ uhub_explore(struct usbd_device *dev)
 			continue;
 		}
 
+		if (change & UPS_C_OVERCURRENT_INDICATOR)
+			usbd_clear_port_feature(dev, port, UHF_C_PORT_OVER_CURRENT);
 		if (change & UPS_C_PORT_ENABLED) {
 			DPRINTF("uhub%jd port %jd C_PORT_ENABLED",
 			    device_unit(sc->sc_dev), port, 0, 0);
