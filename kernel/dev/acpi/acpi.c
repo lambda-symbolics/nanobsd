@@ -262,11 +262,11 @@ static int		sysctl_hw_acpi_wake(SYSCTLFN_PROTO);
 static int		sysctl_hw_acpi_lps0(SYSCTLFN_PROTO);
 static int		sysctl_hw_acpi_slp_s0(SYSCTLFN_PROTO);
 static int		sysctl_hw_acpi_pmcreqs(SYSCTLFN_PROTO);
-static volatile int	acpi_freeze_active;
-static volatile int	acpi_freeze_wake;
+/* One worker waits for either a request or a wake under acpi_freeze_mtx. */
+static bool		acpi_freeze_wake;
 static kmutex_t		acpi_freeze_mtx;
 static kcondvar_t	acpi_freeze_cv;
-static volatile int	acpi_freeze_req;
+static int		acpi_freeze_req;
 static volatile int	acpi_freeze_busy;
 static int		acpi_freeze_timeout = 120;
 /*
@@ -3225,6 +3225,8 @@ acpi_freeze_request(int mode)
 		acpi_freeze_thread_started = 1;
 	}
 	acpi_freeze_mode = mode;
+	/* Latch lid/button events even before the worker gets scheduled. */
+	acpi_freeze_wake = false;
 	acpi_freeze_busy = 1;
 	acpi_freeze_req = 1;
 	cv_signal(&acpi_freeze_cv);
@@ -3658,6 +3660,31 @@ sysctl_hw_acpi_adr_group_pending(SYSCTLFN_ARGS)
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
+/* Only a latched wake can signal the worker while a request is busy. */
+static bool
+acpi_freeze_wait(int seconds)
+{
+	bool woke;
+
+	mutex_enter(&acpi_freeze_mtx);
+	if (seconds <= 0) {
+		while (!acpi_freeze_wake)
+			cv_wait(&acpi_freeze_cv, &acpi_freeze_mtx);
+	} else {
+		/* Split only holds too long for the callout tick count. */
+		while (!acpi_freeze_wake && seconds > 0) {
+			int chunk = MIN(seconds, INT_MAX / hz);
+
+			if (cv_timedwait(&acpi_freeze_cv, &acpi_freeze_mtx,
+			    chunk * hz) == EWOULDBLOCK)
+				seconds -= chunk;
+		}
+	}
+	woke = acpi_freeze_wake;
+	mutex_exit(&acpi_freeze_mtx);
+	return woke;
+}
+
 void
 acpi_enter_freeze(void)
 {
@@ -3683,6 +3710,7 @@ acpi_enter_freeze(void)
 	int h_s0r = -1, h_latch_armed = 0, h_latch_cleared = 0;
 	UINT64 ltr_saved = 0;
 	bool ltr_changed = false;
+	bool woke;
 
 	if (sc == NULL || sc->sc_sleepstate != ACPI_STATE_S0)
 		return;
@@ -3691,19 +3719,10 @@ acpi_enter_freeze(void)
 	    "s2idle: freezing (S0-idle, selective suspend)\n");
 	acpi_slp_s0_probe();
 
-	/*
-	 * Arm the wake latch BEFORE any preparation, so a lid-open or button
-	 * press during the (slow) suspend prep is preserved and seen before
-	 * we enter the hold, instead of racing acpi_freeze_active/wake.
-	 */
-	acpi_freeze_wake = 0;
-	acpi_freeze_active = 1;
-
 #if NWSDISPLAY > 0
 	if (wsdisplay_handlex(0)) {
 		aprint_normal_dev(sc->sc_dev,
 		    "s2idle: X server detach failed, aborting freeze\n");
-		acpi_freeze_active = 0;
 		return;
 	}
 #endif
@@ -3715,7 +3734,8 @@ acpi_enter_freeze(void)
 	 */
 	acpi_s0_freeze_userspace(true);
 	/* Give runnable LWPs time to process their suspension requests. */
-	kpause("s2qui", false, MAX(1, hz), NULL);
+	if (acpi_freeze_wait(1))
+		goto thaw;
 	if (fsbarrier_policy == 0)
 		fs_error = 0;
 	else
@@ -3725,13 +3745,7 @@ acpi_enter_freeze(void)
 		aprint_error_dev(sc->sc_dev,
 		    "s2idle: filesystem barrier failed (%d), aborting freeze\n",
 		    fs_error);
-		acpi_freeze_active = 0;
-		acpi_s0_freeze_userspace(false);
-#if NWSDISPLAY > 0
-		wsdisplay_handlex(1);
-#endif
-		sc->sc_sleepstate = ACPI_STATE_S0;
-		return;
+		goto thaw;
 	}
 	if (fs_error != 0) {
 		aprint_error_dev(sc->sc_dev,
@@ -3782,10 +3796,8 @@ acpi_enter_freeze(void)
 	}
 	deviter_release(&di);
 	KERNEL_UNLOCK_ONE(NULL);
-	if (suspend_failed) {
-		acpi_freeze_active = 0;
+	if (suspend_failed)
 		goto resume_devices;
-	}
 
 	/* Notify the actual system state before runtime power-resource changes. */
 	acpi_wakedev_prepare(sc, ACPI_STATE_S0);
@@ -3853,16 +3865,7 @@ acpi_enter_freeze(void)
 			h_latch_cleared = 1;
 	}
 
-	/* A bounded hold is useful for tests; zero timeout waits for a real wake. */
-	{
-		int elapsed = 0;
-		while (acpi_freeze_wake == 0 &&
-		    (acpi_freeze_timeout <= 0 || elapsed < acpi_freeze_timeout)) {
-			kpause("s2idle", false, MAX(1, hz), NULL);
-			elapsed++;
-		}
-	}
-	acpi_freeze_active = 0;
+	woke = acpi_freeze_wait(acpi_freeze_timeout);
 
 	if (ltr_changed && ACPI_FAILURE(AcpiOsWriteMemory(0xfe001b0c,
 	    ltr_saved, 32)))
@@ -3886,7 +3889,7 @@ acpi_enter_freeze(void)
 		aprint_normal_dev(sc->sc_dev,
 		    "s2idle: waking (woke=%d) hold pc10=%ju%% tsc=%ju "
 		    "slp_s0=%s status=%d/%d a=%ju b=%ju freq=%ju\n",
-		    acpi_freeze_wake,
+		    woke,
 		    (uintmax_t)((pc10_1 - h_pc10_0) * 100 / dt),
 		    (uintmax_t)dt, h_s0r == 0 && s0r1 == 0 ? "ok" : "UNAVAIL",
 		    h_s0r, s0r1, (uintmax_t)h_s0_0, (uintmax_t)s0_1,
@@ -3963,6 +3966,7 @@ resume_devices:
 	suspended_mounts = NULL;
 	nsuspended_mounts = 0;
 
+thaw:
 	acpi_s0_freeze_userspace(false);	/* thaw userspace once devices are back */
 
 #if NWSDISPLAY > 0
@@ -3976,11 +3980,16 @@ resume_devices:
 bool
 acpi_freeze_wakeup(void)
 {
-	if (acpi_freeze_active != 0) {
-		acpi_freeze_wake = 1;
-		return true;
+	bool active;
+
+	mutex_enter(&acpi_freeze_mtx);
+	active = acpi_freeze_busy && acpi_freeze_mode == 0;
+	if (active) {
+		acpi_freeze_wake = true;
+		cv_signal(&acpi_freeze_cv);
 	}
-	return false;
+	mutex_exit(&acpi_freeze_mtx);
+	return active;
 }
 
 static int
@@ -4010,7 +4019,7 @@ sysctl_hw_acpi_wake(SYSCTLFN_ARGS)
 bool
 acpi_freeze_in_progress(void)
 {
-	return acpi_freeze_busy != 0 || acpi_freeze_active != 0;
+	return acpi_freeze_busy != 0;
 }
 static void
 acpi_freeze_thread(void *arg)
