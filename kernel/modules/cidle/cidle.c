@@ -5,6 +5,8 @@
  * C-state hint, so the CPU can reach C6/C8/C10 instead of the C1 that
  * NetBSD 11's acpicpu(4) always picks (its idle-time measurement is
  * compiled out, so acpicpu_cstate_latency() never returns anything deeper).
+ * On KVM, MWAIT can return immediately even when advertised. Use HLT
+ * and request an IPI for remote reschedules instead.
  *
  *	machdep.cidle.hint	(int, RW)  MWAIT EAX hint: 0x00 C1, 0x01 C1E,
  *				0x10 C3, 0x20 C6, 0x30 C7, 0x40 C8, 0x50 C9, 0x60 C10
@@ -12,7 +14,7 @@
  *	machdep.cidle.previous	(string, RO) name of the idle routine replaced
  *
  * Tickless idle (dynamic tick): when enabled, an idle CPU stops the 100 Hz
- * periodic LAPIC tick and sleeps in a single MWAIT until the next callout is
+ * periodic LAPIC tick and sleeps until the next callout is
  * due (bounded by machdep.cidle.maxskip), then restores the tick and replays
  * the elapsed hardclock() ticks.  This lets the CPU package dwell in deep C
  * states (PC10) for up to ~1s at a time instead of being woken every 10ms,
@@ -220,6 +222,7 @@ cidle_sysctl_tlstats(SYSCTLFN_ARGS)
  */
 static int (*cidle_tc_bound)(void);
 static int (*cidle_callout_limit)(int, int);
+static unsigned (*cidle_halt)(uint32_t, int *);
 
 static int
 cidle_windup_ticks(void)
@@ -244,7 +247,8 @@ cidle_idle_tickless(struct cpu_info *ci)
 	struct cidle_counts *counts = &cidle_counts[cpu_index(ci)];
 
 	x86_disable_intr();
-	x86_monitor(&ci->ci_want_resched, 0, 0);
+	if (cidle_halt == NULL)
+		x86_monitor(&ci->ci_want_resched, 0, 0);
 	if (__predict_false(ci->ci_want_resched != 0)) {
 		x86_enable_intr();
 		return;
@@ -278,13 +282,12 @@ cidle_idle_tickless(struct cpu_info *ci)
 			skip = maxskip;
 	}
 	if (skip < minskip) {
-		/*
-		 * Not worth stopping the tick: sleep one mwait; the periodic
-		 * timer wakes us within a tick and delivers hardclock on sti.
-		 * ecx=1 => interrupts break MWAIT even though IF=0.
-		 */
+		/* Keep the periodic timer. IBE breaks MWAIT even with IF=0. */
 		lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_SHALLOW);
-		x86_mwait((uint32_t)cidle_hint, 1);
+		if (cidle_halt != NULL)
+			x86_stihlt();
+		else
+			x86_mwait((uint32_t)cidle_hint, 1);
 		lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_ACTIVE);
 		x86_enable_intr();
 		return;
@@ -301,18 +304,23 @@ cidle_idle_tickless(struct cpu_info *ci)
 		x86_enable_intr();
 		return;
 	}
-	x86_mwait((uint32_t)cidle_hint, 1);
-	lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_ACTIVE);
-
-	/* Woke (IF still 0, no ISR ran).  Reconcile and restore the tick. */
-	elapsed = lapic_oneshot_done((uint32_t)skip, &pending);
+	if (cidle_halt != NULL) {
+		s = splhigh();
+		elapsed = (*cidle_halt)((uint32_t)skip, &pending);
+		lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_ACTIVE);
+	} else {
+		x86_mwait((uint32_t)cidle_hint, 1);
+		lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_ACTIVE);
+		elapsed = lapic_oneshot_done((uint32_t)skip, &pending);
+		s = IPL_NONE;
+	}
 
 	manual = (elapsed >= (unsigned)pending) ? elapsed - (unsigned)pending : 0;
 	if (manual > 0) {
-		s = splclock();
+		if (cidle_halt == NULL)
+			s = splclock();
 		for (n = 0; n < manual; n++)
 			hardclock((struct clockframe *)cidle_cf);
-		splx(s);
 	}
 
 	heartbeat_resume();
@@ -320,7 +328,8 @@ cidle_idle_tickless(struct cpu_info *ci)
 	cidle_count(&counts->ticks, elapsed);
 	cidle_count(pending ? &counts->full : &counts->early, 1);
 
-	/* Deliver the pending timer IRR (if any) and any device IRQ. */
+	if (manual > 0 || cidle_halt != NULL)
+		splx(s);
 	x86_enable_intr();
 }
 
@@ -341,11 +350,20 @@ cidle_idle(void)
 		return;
 	}
 
-	x86_monitor(&ci->ci_want_resched, 0, 0);
-	if (__predict_false(ci->ci_want_resched != 0))
+	if (cidle_halt != NULL)
+		x86_disable_intr();
+	else
+		x86_monitor(&ci->ci_want_resched, 0, 0);
+	if (__predict_false(ci->ci_want_resched != 0)) {
+		if (cidle_halt != NULL)
+			x86_enable_intr();
 		return;
+	}
 	lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_SHALLOW);
-	x86_mwait((uint32_t)cidle_hint, 0);
+	if (cidle_halt != NULL)
+		x86_stihlt();
+	else
+		x86_mwait((uint32_t)cidle_hint, 0);
 	lpsched_set_idle_depth(cpu_index(ci), LPSCHED_IDLE_ACTIVE);
 }
 
@@ -372,9 +390,10 @@ cidle_install(bool on)
 	if (!on)
 		lpsched_idle_hooked = 0;
 	if (on)
-		x86_cpu_idle_set(cidle_idle, "cidle", false);
+		x86_cpu_idle_set(cidle_idle, "cidle", cidle_halt != NULL);
 	else
-		x86_cpu_idle_set(cidle_prev_func, cidle_prev_text, false);
+		x86_cpu_idle_set(cidle_prev_func, cidle_prev_text,
+		    cidle_halt != NULL);
 	cidle_active = on;
 	xc = xc_broadcast(0, cidle_xc_nop, NULL, NULL);
 	xc_wait(xc);
@@ -434,7 +453,8 @@ cidle_sysctl_tickless(SYSCTLFN_ARGS)
 	if (error == 0 && newp != NULL) {
 		if (val != 0 && val != 1)
 			error = EINVAL;
-		else if (val == 1 && (cidle_cpuid5_ecx & CPUID5_ECX_IBE) == 0)
+		else if (val == 1 && cidle_halt == NULL &&
+		    (cidle_cpuid5_ecx & CPUID5_ECX_IBE) == 0)
 			error = ENODEV;	/* MWAIT can't wake on masked IRQ */
 		else
 			cidle_tickless = val;
@@ -559,13 +579,21 @@ cidle_modcmd(modcmd_t cmd, void *arg)
 
 	switch (cmd) {
 	case MODULE_CMD_INIT:
-		if ((curcpu()->ci_feat_val[1] & CPUID2_MONITOR) == 0) {
+		if (vm_guest == VM_GUEST_KVM) {
+			unsigned long fn;
+
+			if (ksyms_getval(NULL, "lapic_oneshot_halt", &fn,
+			    KSYMS_PROC) != 0)
+				return ENODEV;
+			cidle_halt = (unsigned (*)(uint32_t, int *))fn;
+		} else if ((curcpu()->ci_feat_val[1] & CPUID2_MONITOR) == 0) {
 			aprint_error("cidle: CPU lacks MONITOR/MWAIT\n");
 			return ENODEV;
+		} else {
+			x86_cpuid(5, regs);
+			cidle_cpuid5_edx = regs[3];
+			cidle_cpuid5_ecx = regs[2];
 		}
-		x86_cpuid(5, regs);
-		cidle_cpuid5_edx = regs[3];
-		cidle_cpuid5_ecx = regs[2];
 		{
 			unsigned long fn;
 
@@ -583,9 +611,13 @@ cidle_modcmd(modcmd_t cmd, void *arg)
 		cidle_install(true);
 		mutex_exit(&cidle_lock);
 		cidle_sysctl_setup();
-		aprint_normal("cidle: installed (was \"%s\"); hint=%#x; "
-		    "CPUID.5 EDX (mwait sub-states per C-state)=%#x\n",
-		    cidle_prev_text, cidle_hint, cidle_cpuid5_edx);
+		if (cidle_halt != NULL)
+			aprint_normal("cidle: installed HLT on KVM (was \"%s\")\n",
+			    cidle_prev_text);
+		else
+			aprint_normal("cidle: installed (was \"%s\"); hint=%#x; "
+			    "CPUID.5 EDX (mwait sub-states per C-state)=%#x\n",
+			    cidle_prev_text, cidle_hint, cidle_cpuid5_edx);
 		return 0;
 	case MODULE_CMD_FINI:
 		mutex_enter(&cidle_lock);
