@@ -1,0 +1,71 @@
+# Alacritty for the lfetch screenshot: Berkeley Mono, Common Lisp green on black.
+
+[font]
+normal = { family = "Berkeley Mono", style = "Regular" }
+bold = { family = "Berkeley Mono", style = "Bold" }
+italic = { family = "Berkeley Mono", style = "Italic" }
+bold_italic = { family = "Berkeley Mono", style = "Bold Italic" }
+size = 11
+
+[window]
+padding = { x = 48, y = 24 }
+decorations = "None"
+
+[cursor]
+style = { shape = "Beam", blinking = "Never" }
+unfocused_hollow = false
+
+[colors]
+draw_bold_text_with_bright_colors = false
+
+[colors.primary]
+background = "#0b0e0d"
+foreground = "#e4e9e6"
+dim_foreground = "#6d7873"
+
+[colors.cursor]
+text = "#0b0e0d"
+cursor = "#0b0e0d"
+
+[colors.normal]
+black   = "#0b0e0d"
+red     = "#e06c6c"
+green   = "#3fb68b"
+yellow  = "#e6b662"
+blue    = "#6fa8dc"
+magenta = "#e6b662"
+cyan    = "#5fc4b8"
+white   = "#9aa6a0"
+
+[colors.bright]
+black   = "#4a5550"
+red     = "#f08080"
+green   = "#6fd8ad"
+yellow  = "#f2cb85"
+blue    = "#8fc0ec"
+magenta = "#6fd8ad"
+cyan    = "#86dccf"
+white   = "#f3f6f4"
+
+# The λ gradient of lfetch (roles logo-1 to logo-6) and the status line.
+[[colors.indexed_colors]]
+index = 157
+color = "#d2f7e6"
+[[colors.indexed_colors]]
+index = 121
+color = "#a6eed0"
+[[colors.indexed_colors]]
+index = 85
+color = "#79e0b8"
+[[colors.indexed_colors]]
+index = 84
+color = "#56cc9f"
+[[colors.indexed_colors]]
+index = 78
+color = "#3fb68b"
+[[colors.indexed_colors]]
+index = 72
+color = "#2b8f6c"
+[[colors.indexed_colors]]
+index = 236
+color = "#16201c"

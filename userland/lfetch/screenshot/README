@@ -1,0 +1,19 @@
+The lfetch screenshot: lfetch in alacritty with Berkeley Mono and a Common
+Lisp green palette, drawn by a headless Mahogany.  The screenshot does not
+use the screen or the session of the user.
+
+1. Copy this directory to /var/tmp/lfetch-shot on the Nano.
+2. Copy the Berkeley Mono TTF files (Regular, Bold, Italic, BoldItalic) to
+   /var/tmp/lfetch-shot/fonts.  The font is licensed, so it is not in the
+   repository.  Only this session sees the font.
+3. As root, run sh /var/tmp/lfetch-shot/run.sh.  The screenshot of the whole
+   headless output is /var/tmp/lfetch-shot/shot.png.
+4. On a machine with Python and Pillow, run crop.py shot.png out.png.
+
+The headless output is 2400x1500 at scale 2, and the window fills the width
+of the output (cfg/mahogany/init.lisp).  lfetch asks the Mahogany of the user
+for the display facts, so the display line shows the real screen.
+lfetch-shot.lisp removes the network line, which contains the Wi-Fi name and
+the addresses.  The colours are in cfg/alacritty/alacritty.toml, including the
+256-colour indexes used by lfetch for the λ (157, 121, 85, 84, 78, 72) and
+for the status line (236).
