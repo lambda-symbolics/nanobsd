@@ -233,6 +233,8 @@ static krwlock_t		rt_lock __cacheline_aligned;
 #define RT_WLOCKED()		rw_write_held(&rt_lock)
 #define	RT_ASSERT_WLOCK()	KASSERT(rw_write_held(&rt_lock))
 #define RT_WQ_FLAGS		WQ_MPSAFE
+#define RT_KLOCK()		do {} while (0)
+#define RT_KUNLOCK()		do {} while (0)
 #else
 #define RT_RLOCK()		do {} while (0)
 #define RT_WLOCK()		do {} while (0)
@@ -240,6 +242,9 @@ static krwlock_t		rt_lock __cacheline_aligned;
 #define RT_WLOCKED()		true
 #define	RT_ASSERT_WLOCK()	do {} while (0)
 #define RT_WQ_FLAGS		0
+/* The network stack and the timer worker run under the kernel lock. */
+#define RT_KLOCK()		KERNEL_LOCK(1, NULL)
+#define RT_KUNLOCK()		KERNEL_UNLOCK_ONE(NULL)
 #endif
 
 static uint64_t rtcache_generation;
@@ -1899,10 +1904,13 @@ void
 rt_timer_queue_change(struct rttimer_queue *rtq, long timeout)
 {
 
+	/* The caller need not hold the kernel lock. */
+	RT_KLOCK();
 	RT_WLOCK();
 	rtq->rtq_timeout = timeout;
 	rt_timer_rearm();
 	RT_UNLOCK();
+	RT_KUNLOCK();
 }
 
 static void
@@ -1933,11 +1941,14 @@ void
 rt_timer_queue_destroy(struct rttimer_queue *rtq)
 {
 
+	/* The caller need not hold the kernel lock. */
+	RT_KLOCK();
 	RT_WLOCK();
 	rt_timer_queue_remove_all(rtq);
 	LIST_REMOVE(rtq, rtq_link);
 	rt_timer_rearm();
 	RT_UNLOCK();
+	RT_KUNLOCK();
 
 	/*
 	 * Caller is responsible for freeing the rttimer_queue structure.

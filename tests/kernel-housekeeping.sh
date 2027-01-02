@@ -48,13 +48,15 @@ struct work;
 static LIST_HEAD(, rttimer_queue) rttimer_queue_head;
 static struct rttimer_queue a, b;
 static bool rt_timer_active;
-static int locked, pending, time_uptime, fired;
+static int locked, klocked, pending, time_uptime, fired;
 static time_t rt_timer_due;
 static int delay, expired;
 #define hz 100
 #define RT_ASSERT_WLOCK() assert(locked)
 #define RT_WLOCK() assert(!locked++)
 #define RT_UNLOCK() assert(!--locked)
+#define RT_KLOCK() ((void)klocked++)
+#define RT_KUNLOCK() assert(klocked-- > 0)
 #define pool_get(p, f) malloc(sizeof(struct rttimer))
 #define pool_put(p, r) free(r)
 #define rt_ref(p) ((void)0)
