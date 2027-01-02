@@ -35,6 +35,7 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/param.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <poll.h>
 #include <time.h>
@@ -801,15 +802,23 @@ frame_size(int mode, int bands, int blocks, int bitpool)
 #define MAX_FRAMES 13
 bool stream_silent;
 
-/* Allow one packet of jitter for a live source. Pace faster inputs at
- * the sample clock, without accumulating credit across pauses. */
+/*
+ * Pace packets read from IN at the sample clock, with one packet of jitter.
+ * DURATION is the play time of one packet in nanoseconds.  Credit does not
+ * accumulate across pauses.  Devices such as pad(4) produce samples at
+ * their own clock, so packets from a device are not paced.  The backlog
+ * of a device after a stall is sent at once.
+ */
 static void
-pace(int64_t duration)
+pace(int in, int64_t duration)
 {
 	static int64_t next;
 	struct timespec ts;
+	struct stat st;
 	int64_t now;
 
+	if (fstat(in, &st) == 0 && S_ISCHR(st.st_mode))
+		return;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 	if (next < now - duration)
@@ -923,7 +932,7 @@ stream(int in, int outfd, uint8_t mode, uint8_t freq, uint8_t bands, uint8_t
 	myHeader.numFrames = (uint8_t)numpkts;
 	memcpy(whole, &myHeader, sizeof(myHeader));
 
-	pace(duration);
+	pace(in, duration);
 	do {
 		len = write(outfd, whole, totalSize);
 	} while (len < 0 && errno == EINTR);
