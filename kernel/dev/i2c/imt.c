@@ -1068,10 +1068,10 @@ imt_detach(device_t self, int flags)
 
 	if (sc->sc_wsmousedev != NULL)
 		error = config_detach(sc->sc_wsmousedev, flags);
-	pmf_device_deregister(self);
 	if (error != 0)
 		return error;
 
+	pmf_device_deregister(self);
 	callout_halt(&sc->sc_tap_ch, NULL);
 	callout_destroy(&sc->sc_tap_ch);
 	mutex_destroy(&sc->sc_glock);
