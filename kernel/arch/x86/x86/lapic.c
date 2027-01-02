@@ -656,6 +656,8 @@ unsigned lapic_oneshot_halt(uint32_t, int *);
  * Leave an already pending periodic interrupt to deliver its own tick
  * rather than reprogramming the timer for an immediate wake.
  */
+void	callout_idle_backdate(uint32_t, uint32_t);
+
 bool
 lapic_oneshot(uint32_t nticks)
 {
@@ -664,8 +666,11 @@ lapic_oneshot(uint32_t nticks)
 	u_int idx = ci->ci_index;
 	uint32_t count, ccr, used = 0;
 
-	if ((lapic_readreg(irr) & (1u << (LAPIC_TIMER_VECTOR % 32))) != 0)
+	if ((lapic_readreg(irr) & (1u << (LAPIC_TIMER_VECTOR % 32))) != 0) {
+		/* The pending tick is a real one: nothing before it is owed. */
+		callout_idle_backdate(0, 1);
 		return false;
+	}
 
 	/*
 	 * Bank the part of the current periodic interval that has already
@@ -689,6 +694,8 @@ lapic_oneshot(uint32_t nticks)
 		lapic_tlstate[idx].entry_tsc = t0 + (t1 - t0) / 2;
 		used = (ccr < lapic_tval) ? lapic_tval - ccr : 0;
 		lapic_tlstate[idx].frac += used;
+		/* The credit at the wake includes frac. */
+		callout_idle_backdate(lapic_tlstate[idx].frac, lapic_tval);
 	}
 
 	count = lapic_tl_deadline(lapic_tval, nticks, used);

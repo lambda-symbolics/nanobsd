@@ -203,6 +203,7 @@ struct callout_cpu {
 	int		cc_idle_ticks;	/* sleep proposed at this tick, or 0 */
 	bool		cc_idle_kicked;	/* IPI sent for this proposal */
 	struct bintime	cc_idle_start;	/* wheel stopped at idle entry */
+	uint64_t	cc_idle_back;	/* ticks << 32 credited before it */
 	int		cc_replay;	/* whole idle ticks still owed */
 };
 
@@ -508,6 +509,10 @@ callout_wake_earlier(struct callout_cpu *cc, const callout_impl_t *c)
  * the new timeout for whole ticks that elapsed before it was scheduled.
  * Measure from the proposal under cc_lock, including after an IPI. The
  * first hardclock freezes this estimate for the rest of the replay.
+ *
+ * The replay of the clock also credits cc_idle_back, the time before
+ * the idle entry.  The estimate can exceed the proposed sleep by the
+ * wake latency.
  */
 static int
 callout_idle_age(const struct callout_cpu *cc)
@@ -518,10 +523,57 @@ callout_idle_age(const struct callout_cpu *cc)
 	binuptime(&age);
 	bintime_sub(&age, &cc->cc_idle_start);
 	if (age.sec < 0)
-		return 0;
-	ticks = (uint64_t)age.sec * hz + (((age.frac >> 32) * hz) >> 32);
-	return ticks > (unsigned)cc->cc_idle_ticks ? cc->cc_idle_ticks :
-	    (int)ticks;
+		return (int)(cc->cc_idle_back >> 32);
+	if ((uint64_t)age.sec >= (uint64_t)(INT_MAX / 2) / hz)
+		return INT_MAX / 2;
+	ticks = ((uint64_t)age.sec * hz << 32) + (age.frac >> 32) * hz +
+	    cc->cc_idle_back;
+	return (int)(ticks >> 32);
+}
+
+/*
+ * The most time before the idle entry that the clock credits to a sleep,
+ * in ticks.  The x86 LAPIC credits less than one tick of remainder from
+ * earlier sleeps and less than one tick of the interval that was running
+ * at the entry.
+ */
+#define	CALLOUT_IDLE_BACKMAX	2
+
+/*
+ * Set the idle start of the current CPU to the present time.  Assume the
+ * largest credit of time before the entry until the clock reports the
+ * real one.
+ */
+static void
+callout_idle_mark(struct callout_cpu *cc)
+{
+
+	binuptime(&cc->cc_idle_start);
+	cc->cc_idle_back = (uint64_t)CALLOUT_IDLE_BACKMAX << 32;
+}
+
+/*
+ * Set the time before the idle entry that the clock of the current CPU
+ * credits to the sleep to NUM/DEN ticks.  NUM/DEN is at most
+ * CALLOUT_IDLE_BACKMAX ticks.
+ */
+void callout_idle_backdate(uint32_t, uint32_t);
+
+void
+callout_idle_backdate(uint32_t num, uint32_t den)
+{
+	struct callout_cpu *cc = curcpu()->ci_data.cpu_callout;
+	uint64_t back;
+
+	if (den == 0)
+		return;
+	back = ((uint64_t)num << 32) / den;
+	if (back > (uint64_t)CALLOUT_IDLE_BACKMAX << 32)
+		back = (uint64_t)CALLOUT_IDLE_BACKMAX << 32;
+	mutex_spin_enter(cc->cc_lock);
+	if (cc->cc_idle_ticks > 1)
+		cc->cc_idle_back = back;
+	mutex_spin_exit(cc->cc_lock);
 }
 
 static inline int
@@ -1248,7 +1300,7 @@ out:
 	cc->cc_idle_kicked = false;
 	cc->cc_replay = 0;
 	if (cc->cc_idle_ticks > 1)
-		binuptime(&cc->cc_idle_start);
+		callout_idle_mark(cc);
 	mutex_spin_exit(cc->cc_lock);
 	if (best < 0)
 		best = 0;
