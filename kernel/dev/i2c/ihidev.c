@@ -111,8 +111,9 @@ static int I2C_HID_POWER_OFF	= 0x1;
 static int	ihidev_match(device_t, cfdata_t, void *);
 static void	ihidev_attach(device_t, device_t, void *);
 static int	ihidev_detach(device_t, int);
-CFATTACH_DECL_NEW(ihidev, sizeof(struct ihidev_softc),
-    ihidev_match, ihidev_attach, ihidev_detach, NULL);
+static void	ihidev_childdet(device_t, device_t);
+CFATTACH_DECL2_NEW(ihidev, sizeof(struct ihidev_softc),
+    ihidev_match, ihidev_attach, ihidev_detach, NULL, NULL, ihidev_childdet);
 
 static bool	ihidev_intr_init(struct ihidev_softc *);
 static void	ihidev_intr_fini(struct ihidev_softc *);
@@ -235,8 +236,10 @@ ihidev_attach(device_t parent, device_t self, void *aux)
 		   .locators = locs,
 		   .iattr = "ihidbus"));
 	if (dev != NULL) {
+		mutex_enter(&sc->sc_lock);
 		for (repid = 0; repid < sc->sc_nrepid; repid++)
 			sc->sc_subdevs[repid] = device_private(dev);
+		mutex_exit(&sc->sc_lock);
 		goto attached;
 	}
 
@@ -255,7 +258,9 @@ ihidev_attach(device_t parent, device_t self, void *aux)
 		    CFARGS(.submatch = ihidev_submatch,
 			   .locators = locs,
 			   .iattr = "ihidbus"));
+		mutex_enter(&sc->sc_lock);
 		sc->sc_subdevs[repid] = device_private(dev);
+		mutex_exit(&sc->sc_lock);
 	}
 
 attached:
@@ -267,6 +272,21 @@ attached:
 	mutex_exit(&sc->sc_lock);
 	if (!pmf_device_register(self, ihidev_suspend, ihidev_resume))
 		aprint_error_dev(self, "couldn't establish power handler\n");
+}
+
+static void
+ihidev_childdet(device_t self, device_t child)
+{
+	struct ihidev_softc *sc = device_private(self);
+	struct ihidev *scd = device_private(child);
+
+	/* One child may have claimed every report ID. */
+	mutex_enter(&sc->sc_lock);
+	for (int i = 0; i < sc->sc_nrepid; i++) {
+		if (sc->sc_subdevs[i] == scd)
+			sc->sc_subdevs[i] = NULL;
+	}
+	mutex_exit(&sc->sc_lock);
 }
 
 static int
@@ -291,6 +311,9 @@ ihidev_detach(device_t self, int flags)
 		sc->sc_ibuf = NULL;
 	}
 
+	if (sc->sc_subdevs != NULL)
+		kmem_free(sc->sc_subdevs,
+		    sc->sc_nrepid * sizeof(*sc->sc_subdevs));
 	if (sc->sc_report != NULL)
 		kmem_free(sc->sc_report, sc->sc_reportlen);
 
