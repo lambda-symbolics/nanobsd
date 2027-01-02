@@ -10,21 +10,31 @@
 PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/bin
 export PATH
 
+usage() {
+	echo 'usage: s0ix-ac LABEL SECONDS [KEEPNET]' >&2
+	exit 2
+}
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage
 label=$1
 secs=$2
-keep=${3:-1}
-case "$secs" in
-''|*[!0-9]*) echo "usage: s0ix-ac LABEL SECONDS [KEEPNET]" >&2; exit 1 ;;
-esac
+keep=${3-1}
+case $secs in ''|0*|*[!0-9]*) usage ;; esac
+[ "$secs" -le 2147483647 ] || usage
+case $keep in 0|1) ;; *) usage ;; esac
 out=/var/tmp/s0ix-ac-$label.txt
 fd=hw.acpi.thinkpad0.bat0.force_discharge
 oldkeep=$(sysctl -n hw.acpi.sleep.freeze_keep_net) || exit 1
+oldtimeout=$(sysctl -n hw.acpi.sleep.freeze_timeout) || exit 1
+oldfd=$(sysctl -n "$fd") || exit 1
 
 restore()
 {
-	sysctl -w hw.acpi.sleep.freeze_timeout=0 >/dev/null
-	sysctl -w hw.acpi.sleep.freeze_keep_net="$oldkeep" >/dev/null
-	sysctl -w "$fd"=0 >/dev/null
+	status=$?
+	trap '' INT TERM HUP
+	sysctl -w "$fd"="$oldfd" >/dev/null || status=1
+	sysctl -w hw.acpi.sleep.freeze_timeout="$oldtimeout" >/dev/null || status=1
+	sysctl -w hw.acpi.sleep.freeze_keep_net="$oldkeep" >/dev/null || status=1
+	exit "$status"
 }
 trap restore EXIT
 trap 'exit 1' INT TERM HUP
@@ -38,11 +48,11 @@ rate() { envstat -d acpibat0 | awk '$1 == "discharge" { print $3; exit }'; }
 	# The gauge reports a rate about a minute after the switch.
 	sleep 90
 	echo "awake discharge rate before the hold: $(rate) W"
-	sysctl -w hw.acpi.sleep.freeze_keep_net="$keep" >/dev/null
-	sysctl -w hw.acpi.sleep.freeze_timeout="$secs" >/dev/null
+	sysctl -w hw.acpi.sleep.freeze_keep_net="$keep" >/dev/null || exit 1
+	sysctl -w hw.acpi.sleep.freeze_timeout="$secs" >/dev/null || exit 1
 	c0=$(charge)
 	t0=$(date +%s)
-	s0ix suspend
+	s0ix suspend || exit 1
 	t1=$(date +%s)
 	# acpibat(4) refreshes the readings at most every 10 s.
 	sleep 12
