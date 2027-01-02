@@ -244,11 +244,12 @@ static int		retry_ms;
  * device open (a paused player), and streaming it keeps the radio and the
  * USB controller busy.  After silence_ms of digital silence (-s) we ask the
  * sink to SUSPEND; watch_ev sends START at the first sound.  A sink that
- * rejects it is asked again only after the next sound.
+ * rejects it is asked again only after silence and then sound.
  */
 static int		silence_ms = 5000;
 static uint64_t		silent_since;	/* ms; 0 while there is sound */
 static bool		suspend_asked;
+static bool		start_refused;	/* suspended: wait for silence first */
 
 struct l2cap_info	info;
 static bool		runasDaemon;
@@ -299,6 +300,7 @@ static void do_watch(int, short, void *);
 static void do_retry(int, short, void *);
 static void ev_del(struct event *);
 static void stream_suspend(void);
+static void watch_source(void);
 static void check_silence(void);
 static void stream_resume(void);
 static void do_recv(int, short, void *);
@@ -851,9 +853,14 @@ do_ctlreq(int fd, short ev, void *arg)
 		case AVDTP_START:
 			if (msgtype != RESPONSEACCEPT) {
 				log_info("The sink refused to start");
-				/* Wait for the peer, not another request per PCM block. */
-				if (state == ST_STARTING)
-					state = ST_SUSPENDED;
+				/*
+				 * Wait for the peer or for the next sound after
+				 * silence, not another request per PCM block.
+				 */
+				if (state == ST_STARTING) {
+					start_refused = true;
+					watch_source();
+				}
 				return;
 			}
 			if (state == ST_STARTING || state == ST_SUSPENDED)
@@ -1044,6 +1051,17 @@ do_retry(int fd, short ev, void *arg)
 		log_err(EXIT_FAILURE, "interrupt_ev: %m");
 }
 
+/* Suspended: read the source with do_watch. */
+static void
+watch_source(void)
+{
+
+	state = ST_SUSPENDED;
+	event_set(&watch_ev, audfile, EV_READ | EV_PERSIST, do_watch, NULL);
+	if (event_add(&watch_ev, NULL) < 0)
+		log_err(EXIT_FAILURE, "watch_ev: %m");
+}
+
 /* The sink suspended the transport: stop encoding and sending. */
 static void
 stream_suspend(void)
@@ -1054,9 +1072,8 @@ stream_suspend(void)
 		return;		/* the remote source just goes quiet */
 	event_del(&interrupt_ev);
 	ev_del(&retry_ev);
-	event_set(&watch_ev, audfile, EV_READ | EV_PERSIST, do_watch, NULL);
-	if (event_add(&watch_ev, NULL) < 0)
-		log_err(EXIT_FAILURE, "watch_ev: %m");
+	start_refused = false;
+	watch_source();
 	log_info("Stream to %s suspended", bt_ntoa(&info.raddr, NULL));
 }
 
@@ -1133,7 +1150,11 @@ do_watch(int fd, short ev, void *arg)
 	for (i = 0; i < len / (ssize_t)sizeof(buf[0]); i++)
 		if (buf[i] != 0)
 			break;
-	if (i == len / (ssize_t)sizeof(buf[0]) || state != ST_SUSPENDED)
+	if (i == len / (ssize_t)sizeof(buf[0])) {
+		start_refused = false;
+		return;
+	}
+	if (state != ST_SUSPENDED || start_refused)
 		return;
 	ev_del(&watch_ev);
 	state = ST_STARTING;
