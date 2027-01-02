@@ -340,10 +340,12 @@ ihidev_resume(device_t self, const pmf_qual_t *q)
 static int
 ihidev_hid_command(struct ihidev_softc *sc, int hidcmd, void *arg, bool poll)
 {
-	int i, res = 1;
+	int i, res;
 	int flags = poll ? I2C_F_POLL : 0;
 
-	iic_acquire_bus(sc->sc_tag, flags);
+	res = iic_acquire_bus(sc->sc_tag, flags);
+	if (res != 0)
+		return res;
 
 	switch (hidcmd) {
 	case I2C_HID_CMD_DESCR: {
@@ -472,9 +474,9 @@ ihidev_hid_command(struct ihidev_softc *sc, int hidcmd, void *arg, bool poll)
 		if (d != rreq->id && !(rreq->id >= 15 && d == 15)) {
 			DPRINTF(("%s: response report id %d != %d\n",
 			    device_xname(sc->sc_dev), d, rreq->id));
-			iic_release_bus(sc->sc_tag, 0);
 			kmem_free(tmprep, report_len);
-			return (1);
+			res = EIO;
+			break;
 		}
 
 		DPRINTF(("%s: response:", device_xname(sc->sc_dev)));
@@ -603,6 +605,7 @@ ihidev_hid_command(struct ihidev_softc *sc, int hidcmd, void *arg, bool poll)
 	default:
 		aprint_error_dev(sc->sc_dev, "unknown command %d\n",
 		    hidcmd);
+		res = EINVAL;
 	}
 
 	iic_release_bus(sc->sc_tag, flags);
@@ -963,7 +966,8 @@ ihidev_work(struct work *wk, void *arg)
 		return;
 	}
 
-	iic_acquire_bus(sc->sc_tag, 0);
+	if (iic_acquire_bus(sc->sc_tag, 0) != 0)
+		goto out;
 	res = iic_exec(sc->sc_tag, I2C_OP_READ_WITH_STOP, sc->sc_addr, NULL, 0,
 	    sc->sc_ibuf, sc->sc_isize, 0);
 	iic_release_bus(sc->sc_tag, 0);
@@ -1075,20 +1079,19 @@ ihidev_open(struct ihidev *scd)
 
 	mutex_enter(&sc->sc_lock);
 
-	if (scd->sc_state & IHIDEV_OPEN || sc->sc_refcnt == INT_MAX) {
+	if (sc->sc_suspended || (scd->sc_state & IHIDEV_OPEN) ||
+	    sc->sc_refcnt == INT_MAX) {
 		error = EBUSY;
 		goto out;
 	}
 
-	scd->sc_state |= IHIDEV_OPEN;
-
-	if (sc->sc_refcnt++ || sc->sc_isize == 0) {
-		error = 0;
+	if (sc->sc_refcnt == 0 && sc->sc_isize != 0 &&
+	    ihidev_poweron(sc, false) != 0) {
+		error = EIO;
 		goto out;
 	}
-
-	/* power on */
-	ihidev_poweron(sc, false);
+	sc->sc_refcnt++;
+	scd->sc_state |= IHIDEV_OPEN;
 	error = 0;
 
 out:	mutex_exit(&sc->sc_lock);
@@ -1111,7 +1114,7 @@ ihidev_close(struct ihidev *scd)
 	    device_xname(sc->sc_dev));
 	scd->sc_state &= ~IHIDEV_OPEN;
 
-	if (--sc->sc_refcnt)
+	if (--sc->sc_refcnt || sc->sc_suspended)
 		goto out;
 
 	if (ihidev_hid_command(sc, I2C_HID_CMD_SET_POWER,
