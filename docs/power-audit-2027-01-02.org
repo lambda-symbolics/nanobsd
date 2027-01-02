@@ -1,0 +1,125 @@
+#+title: NanoBSD and GeFS: idle work and suspend, January 2, 2027
+
+I tested NanoBSD =003c689= and [[https://github.com/lambda-symbolics/gefs-netbsd/tree/a19e05d4e9c3cdc2413059d39df754dc5a47ab8b][GeFS a19e05d]] together on NetBSD 11.0
+under KVM. I started from =54a0071= in NanoBSD and =ca20650= in GeFS.
+Use =audit/nano-power= in both repositories. For GENERIC, copy
+=sys/fs/gefs= from the GeFS checkout to =/usr/src/sys/fs/gefs=.
+
+* Suspend and device power
+
+- On the Nano, the image processor is at PCI address 0:5:0. In the VM,
+  the root disk was at that address. I saw an attempt to power it down
+  during suspend. The virtual disk lacked PCI power management. I limited
+  the fixed power tables to direct children of the Tiger Lake UP3 or UP4
+  root bus. On other hosts, requests to enable =idle_d3= or =tcss_d3=
+  return =EOPNOTSUPP=.
+- If power restoration fails during =usb on usbc=, you can retry it.
+  The saved PCI configuration is kept until the original device ID is
+  visible again. On a retry of =usb off usbc=, an active controller or
+  one with a device attached is skipped. Temporary ACPI wake references
+  are separate from the references held by drivers.
+- A thread created suspended could start on resume without an explicit
+  continue. Only threads suspended for s2idle are now thawed. The kernel
+  waits for a wake event or the timeout instead of polling once a second.
+- =fztest= and =s0ix-ac= restore the original settings on exit, even if
+  suspend fails. These include the network and discharge settings.
+- LPSS I2C power transitions used to cost a 10 ms busy wait even if the
+  controller was already in the requested state. I fixed a race that
+  could leave touchpad interrupts masked. Short HID reports are rejected.
+  Errors during first open and touchpad resume are now reported.
+- I fixed races between USB controller pause and wake, and between hub
+  interrupts and port scans. Failed camera transfers now back off.
+  USB bandwidth is released if video capture fails to start.
+- Unknown battery readings are excluded from alerts. Failed ThinkPad
+  charge control reads return an error. Optional fan methods are probed
+  once. A rejected NVMe power policy is no longer applied on resume.
+
+* Work while awake
+
+- The scheduler skips migration searches for bound threads. Pending
+  migrations survive priority changes. Preemption decisions use the new
+  real-time priority and idle balancing works across tick counter wrap.
+- Cancelled or postponed timers used to shorten idle periods. Deadlines
+  now account for ticks skipped on the destination CPU. Routes are
+  checked at the next expiry instead of once a second.
+- On AC, =lpschedd= skips CPU and input sampling. It waits for the
+  foreground process to exit and polls if it cannot watch the process.
+  Focus changes in Mahogany no longer block on a busy =lpschedd= socket.
+  Failed =mahoganyctl= requests are reported to the lid handler. Volume
+  updates reuse the clock timer and sensor samples are cached in memory.
+- The OM-1 capture path avoids a frame copy and stops on stalled reads.
+  In the Emacs fork, Tree-sitter predicate names are reused during
+  fontification.
+
+* Wi-Fi, sound and display
+
+- In =iwx= I fixed receive reordering across sequence wrap and after a
+  timeout. Transmit queues are watched until all descriptors are reclaimed.
+  I corrected the keepalive interval and removed redundant beacon abort
+  commands. On entering or leaving promiscuous mode, the multicast filter
+  is updated.
+- Audio DMA no longer starts after a failed codec wake. The HDA interrupt
+  lock is released during power transitions. Playback completion and idle
+  shutdown are synchronized so that a drain can finish after resume.
+- Bluetooth audio uses complete SBC frames and the RTP sample clock.
+  Late audio is dropped after a one-packet wait for a writable socket.
+  If an audio endpoint is incompatible, the next free one is tried.
+  Capability queries and rejected starts no longer disrupt stream state.
+- In i915, activity on an unrelated display no longer postpones the
+  internal panel downclock. Pending display power releases finish before
+  manual runtime suspend. I also removed redundant interrupt register
+  writes and worker wakeups during GPU frequency changes.
+
+* GeFS
+
+I reproduced and fixed three bugs in the filesystem:
+
+- Discarded pages beyond EOF changed the file version.
+- Truncating inside a hole allocated a block.
+- After renaming a hard link, the version change was lost on reload.
+
+A failed copy beyond EOF can no longer extend a file without writing a byte.
+Write-behind errors are reported to synchronous writers.
+
+After a job finishes, only the waiting caller is woken. When a queue slot
+opens, one writer is woken. Concurrent reads share an access time update.
+A clean sync can finish without queuing work. Overlapping sync requests
+also cover writes queued after the first request. Automatic retries after
+a failed commit are spaced at least a second apart.
+
+* Checks
+
+- I built GENERIC and the =cidle=, =if_iwx= and =i915drmkms= modules.
+  On the final boot all eight virtual CPUs were online. I ran two timed
+  suspends with tickless idle, =freeze_keep_net= set to 1 and a strict
+  barrier over FFS, ptyfs, tmpfs and GeFS. The suspended thread ran only
+  after an explicit continue. A 4 MiB file matched after remount. In a
+  separate test an ACPI button event woke the guest before the timeout.
+- In two four-second idle samples I counted 3,357,858 entries before the
+  KVM fix and 74 after it. Emulated MWAIT returned immediately. On KVM
+  I used HLT instead. These counts do not predict laptop battery life.
+- Across the guest builds I ran 36,000 randomized =fsxlite= operations,
+  including mapped writes. In two runs, eight threads each issued 100
+  =fsync= calls per run. The offline =fsck_gefs -n= checks passed.
+- During a 35-second GeFS suspension I counted zero reads, writes or
+  flushes. The rollback test after an injected write error passed.
+- I ran the scheduler, clock, ACPI, HDA, desktop, SBC and AVDTP tests.
+  I used simulated hardware for PCI and firmware failure paths, Wi-Fi
+  filter commands and I2C HID interrupts.
+
+* What to check on the Nano
+
+The guest had virtual networking. Wi-Fi association across lid close,
+actual device power states and panel behavior need a hardware test.
+
+1. Keep Wi-Fi associated across several lid cycles. Check the access point
+   log for reassociation, then check unicast and joined multicast traffic.
+2. Repeat with the panel alone and with an external display. Check panel
+   wake, brightness, playback, recording and Bluetooth audio reconnection.
+3. Check touchpad input after idle and lid wake. Try USB-C first empty,
+   then with a peripheral. Check the camera after stopping and restarting
+   capture. Verify NVMe I/O and battery and fan readings after resume.
+
+In the [[file:suspend-drain-2026-12-29.org][December 29 observations]], both I2C controllers were in D0 while
+awake. One had no attached client. Runtime power-down of those controllers
+is still open, as is the cause of the December increase in suspend drain.
