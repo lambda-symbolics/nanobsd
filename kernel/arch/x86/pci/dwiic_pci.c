@@ -250,7 +250,6 @@ pci_dwiic_attach(device_t parent, device_t self, void *aux)
 	int pmcap;
 
 	sc->sc_dwiic.sc_dev = self;
-	sc->sc_dwiic.sc_power = dwiic_pci_power;
 	sc->sc_dwiic.sc_type = dwiic_type_sunrisepoint;
 
 	sc->sc_pc = pa->pa_pc;
@@ -337,12 +336,6 @@ pci_dwiic_attach(device_t parent, device_t self, void *aux)
 	}
 	aprint_normal_dev(self, "interrupting at %s\n", intrstr);
 
-	lpss_write(sc, LPSS_RESET, LPSS_RESET_CTRL_REL);
-	lpss_write(sc, LPSS_REMAP_LO,
-	    pci_conf_read(sc->sc_pc, sc->sc_ptag, PCI_BAR0));
-	lpss_write(sc, LPSS_REMAP_HI,
-	    pci_conf_read(sc->sc_pc, sc->sc_ptag, PCI_BAR0 + 0x4));
-
 #ifdef I2C_USE_ACPI
 	sc->sc_acpinode = acpi_pcidev_find(0 /*XXX segment*/,
 	    pa->pa_bus, pa->pa_device, pa->pa_function);
@@ -361,6 +354,8 @@ pci_dwiic_attach(device_t parent, device_t self, void *aux)
 
 	if (!dwiic_attach(&sc->sc_dwiic))
 		goto out;
+	/* We already powered up the LPSS block to read its capabilities. */
+	sc->sc_dwiic.sc_power = dwiic_pci_power;
 
 	config_found(self, &sc->sc_dwiic.sc_iba, iicbus_print, CFARGS_NONE);
 
