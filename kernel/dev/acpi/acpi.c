@@ -134,6 +134,7 @@ __KERNEL_RCSID(0, "$NetBSD: acpi.c,v 1.303.2.1 2026/06/27 10:46:19 martin Exp $"
 #include <dev/acpi/acpi_power.h>
 #include <dev/acpi/acpi_timer.h>
 #include <dev/acpi/acpi_wakedev.h>
+#include <dev/pci/pcidevs.h>
 
 #include <machine/acpi_machdep.h>
 
@@ -174,6 +175,7 @@ int		acpi_verbose_loaded = 0;
 
 struct acpi_softc	*acpi_softc = NULL;
 static uint64_t		 acpi_root_pointer;
+static struct acpi_devnode *acpi_tgl_root;
 extern kmutex_t		 acpi_interrupt_list_mtx;
 static ACPI_HANDLE	 acpi_scopes[4];
 ACPI_TABLE_HEADER	*madt_header;
@@ -740,6 +742,7 @@ acpi_detach(device_t self, int flags)
 	pmf_device_deregister(self);
 
 	acpi_softc = NULL;
+	acpi_tgl_root = NULL;
 
 	return 0;
 }
@@ -787,6 +790,36 @@ acpi_resume(device_t dv, const pmf_qual_t *qual)
 	return true;
 }
 
+#if NPCI > 0 && (defined(__x86_64__) || defined(__i386__))
+/*
+ * The power tables describe integrated devices on Tiger Lake UP3/UP4.
+ * _ADR is local to a bus. On QEMU the IPU address can be the root disk.
+ */
+static struct acpi_devnode *
+acpi_tgl_find_root(void)
+{
+	struct acpi_devnode *root = acpi_pciroot_find(0, 0);
+	pci_chipset_tag_t pc;
+	pcireg_t id;
+
+	if (root == NULL || !(root->ad_devinfo->Flags & ACPI_PCI_ROOT_BRIDGE) ||
+	    root->ad_pciinfo->ap_downbus != 0)
+		return NULL;
+	pc = root->ad_pciinfo->ap_pc;
+	id = pci_conf_read(pc, pci_make_tag(pc, 0, 0, 0), PCI_ID_REG);
+	if (PCI_VENDOR(id) != PCI_VENDOR_INTEL)
+		return NULL;
+	switch (PCI_PRODUCT(id)) {
+	case PCI_PRODUCT_INTEL_TGL_UP3_2C_HOST:
+	case PCI_PRODUCT_INTEL_TGL_UP3_4C_HOST:
+	case PCI_PRODUCT_INTEL_TGL_UP4_2C_HOST:
+	case PCI_PRODUCT_INTEL_TGL_UP4_4C_HOST:
+		return root;
+	default:
+		return NULL;
+	}
+}
+#endif
 /*
  * Namespace scan.
  */
@@ -834,6 +867,9 @@ acpi_build_tree(struct acpi_softc *sc)
 	 * Scan the internal namespace.
 	 */
 	(void)acpi_pcidev_scan(sc->sc_root);
+#if defined(__x86_64__) || defined(__i386__)
+	acpi_tgl_root = acpi_tgl_find_root();
+#endif
 #endif
 }
 
@@ -2986,7 +3022,7 @@ static uint64_t acpi_s0_rdmsr(u_int m) { (void)m; return 0; }
 static bool
 acpi_s0_has_pmc(void)
 {
-	return acpi_slp_s0_ok &&
+	return acpi_tgl_root != NULL && acpi_slp_s0_ok &&
 	    acpi_slp_s0_gas.SpaceId == ACPI_ADR_SPACE_SYSTEM_MEMORY &&
 	    acpi_slp_s0_gas.Address == 0xfe00193c;
 }
@@ -3348,6 +3384,8 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 	pcireg_t id, mpc;
 	bool ok, nops3;
 
+	if (acpi_tgl_root == NULL)
+		return;
 	if (state == ACPI_STATE_D0) {
 		for (i = 0; i < n; i++) {
 			ap = &table[i];
@@ -3411,13 +3449,13 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 		table[i].ap_state = ADRPWR_ABSENT;
 	}
 
-	SIMPLEQ_FOREACH(ad, &sc->sc_head, ad_list) {
+	SIMPLEQ_FOREACH(ad, &acpi_tgl_root->ad_child_head, ad_child_list) {
 		if (ad->ad_devinfo->Type != ACPI_TYPE_DEVICE ||
 		    (ad->ad_devinfo->Valid & ACPI_VALID_ADR) == 0)
 			continue;
 		for (i = 0; i < n; i++) {
 			ap = &table[i];
-			if ((uint32_t)ad->ad_devinfo->Address != ap->ap_adr)
+			if (ad->ad_devinfo->Address != ap->ap_adr)
 				continue;
 			target = (ap->ap_flags & ADRPWR_COLD) ?
 			    ACPI_STATE_D3_COLD : state;
@@ -3659,6 +3697,8 @@ sysctl_hw_acpi_adr_group(SYSCTLFN_ARGS)
 		return err;
 	if (t != 0 && t != 1)
 		return EINVAL;
+	if (t != 0 && acpi_tgl_root == NULL)
+		return EOPNOTSUPP;
 	/* Off again is a retry; on again changes nothing. */
 	if (t == 0 && *ag->ag_requested == 0)
 		return 0;
