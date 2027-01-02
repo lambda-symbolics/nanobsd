@@ -3459,19 +3459,10 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 				continue;
 			target = (ap->ap_flags & ADRPWR_COLD) ?
 			    ACPI_STATE_D3_COLD : state;
-			if (ap->ap_changed != NULL) {
-				/* Off already; or a failed set to retry as is. */
-				if (ap->ap_state == ADRPWR_FAILED) {
-					ok = acpi_power_set(ap->ap_changed,
-					    target);
-					ap->ap_state = ok ? ADRPWR_APPLIED :
-					    ADRPWR_FAILED;
-					aprint_normal_dev(sc->sc_dev,
-					    "%s: retry adr=0x%x -> %d\n",
-					    what, ap->ap_adr, (int)ok);
-				}
+			if (ap->ap_changed != NULL &&
+			    (ap->ap_changed != ad->ad_handle ||
+			    ap->ap_state == ADRPWR_APPLIED))
 				break;
-			}
 			if (ap->ap_flags & ADRPWR_UNBOUND) {
 				device_t gdv = acpi_pcidev_find_dev(ad);
 
@@ -3482,7 +3473,8 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 						    "skipped\n", what,
 						    ap->ap_adr,
 						    device_xname(gdv));
-					ap->ap_state = ADRPWR_BOUND;
+					ap->ap_state = ap->ap_changed != NULL ?
+					    ADRPWR_SKIPPED : ADRPWR_BOUND;
 					break;
 				}
 			}
@@ -3516,6 +3508,9 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 					break;
 				}
 			}
+			/* Retry only after checking for new drivers and devices. */
+			if (ap->ap_changed != NULL)
+				goto apply;
 			/* Do not power up devices on resume that were already off. */
 			old = ACPI_STATE_ERROR;
 			if (!acpi_power_get(ad->ad_handle, &old) ||
@@ -3561,6 +3556,7 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 			/* Retain the old state even if a resource operation fails partway. */
 			ap->ap_changed = ad->ad_handle;
 			ap->ap_previous = old;
+apply:
 			nops3 = target == ACPI_STATE_D3_COLD &&
 			    (ap->ap_flags & ADRPWR_NOPS3) != 0 &&
 			    (acpi_idle_d3_exp & 1) == 0;
