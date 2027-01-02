@@ -62,9 +62,16 @@ usbc_off(){
   $SUDO sysctl -w hw.acpi.sleep.tcss_d3=1 >/dev/null 2>&1 || { echo "usb: TCSS power resources not switched off (tcss_d3)" >&2; return 1; }
   cold || { echo "usb: TCSS stayed powered: $(sysctl -n hw.acpi.sleep.tcss_d3_pending) function(s) still on (a USB-C device attached? see dmesg tcss_d3)" >&2; return 1; }
 }
+# The TCSS xHCI function is visible in config space, which it is not while
+# the TCSS is cold.
+txhc_present(){ [ -n "$(pcictl pci0 list -d 13 -f 0 2>/dev/null)" ]; }
 usbc_on(){
-  if [ "$(sysctl -n hw.acpi.sleep.tcss_d3 2>/dev/null)" = 1 ]; then
-    $SUDO sysctl -w hw.acpi.sleep.tcss_d3=0 >/dev/null 2>&1 || { echo "usb: could not restore the TCSS power resources (tcss_d3); not touching xhci0" >&2; return 1; }
+  if [ "$(sysctl -n hw.acpi.sleep.tcss_d3 2>/dev/null)" = 1 ] &&
+     ! $SUDO sysctl -w hw.acpi.sleep.tcss_d3=0 >/dev/null 2>&1; then
+    # The kernel keeps a failed function pending, so the next usb on tries
+    # it again.  xhci0 only needs its own function.
+    txhc_present || { echo "usb: could not restore the TCSS xHCI function (tcss_d3); not touching xhci0" >&2; return 1; }
+    echo "usb: a Thunderbolt function of the TCSS did not come back (see dmesg tcss_d3). xhci0 did." >&2
   fi
   if ! attached xhci0; then
     $SUDO drvctl -r pci0 2>/dev/null
