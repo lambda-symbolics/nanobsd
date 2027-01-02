@@ -411,8 +411,8 @@ ihidev_hid_command(struct ihidev_softc *sc, int hidcmd, void *arg, bool poll)
 		 * two made this read the ID as a 16-bit value, reject every
 		 * extended-ID report and skip a payload byte.
 		 */
-		int report_id_len = 1;
-		int report_len = rreq->len + 2;
+		const int report_id_len = report_id != 0;
+		int report_len = rreq->len + 2 + report_id_len;
 		int d;
 		uint8_t *tmprep;
 
@@ -438,14 +438,7 @@ ihidev_hid_command(struct ihidev_softc *sc, int hidcmd, void *arg, bool poll)
 		cmd[dataoff++] = sc->hid_desc.wDataRegister & 0xff;
 		cmd[dataoff] = sc->hid_desc.wDataRegister >> 8;
 
-		/*
-		 * 7.2.2.2 - Response will be a 2-byte length value, the report
-		 * id with length determined above, and then the report.
-		 * Allocate rreq->len + 2 + 2 bytes, read into that temporary
-		 * buffer, and then copy only the report back out to
-		 * rreq->data.
-		 */
-		report_len += report_id_len;
+		/* The length includes the two length bytes and any report ID. */
 		tmprep = kmem_zalloc(report_len, KM_NOSLEEP);
 		if (tmprep == NULL) {
 			/* XXX pool or preallocate? */
@@ -458,19 +451,23 @@ ihidev_hid_command(struct ihidev_softc *sc, int hidcmd, void *arg, bool poll)
 		/* type 3 id 8: 22 00 38 02 23 00 */
 		res = iic_exec(sc->sc_tag, I2C_OP_READ_WITH_STOP, sc->sc_addr,
 		    &cmd, cmdlen, tmprep, report_len, flags);
-
-		d = tmprep[0] | tmprep[1] << 8;
-		if (d != report_len) {
-			DPRINTF(("%s: response size %d != expected length %d\n",
-			    device_xname(sc->sc_dev), d, report_len));
+		if (res != 0) {
+			kmem_free(tmprep, report_len);
+			break;
 		}
 
-		d = tmprep[2];
+		d = tmprep[0] | tmprep[1] << 8;
+		if (d < report_len) {
+			kmem_free(tmprep, report_len);
+			res = EIO;
+			break;
+		}
 
 		/*
 		 * An extended-ID report may echo either the real ID or the
 		 * 15 escape, depending on the device.
 		 */
+		d = report_id_len ? tmprep[2] : 0;
 		if (d != rreq->id && !(rreq->id >= 15 && d == 15)) {
 			DPRINTF(("%s: response report id %d != %d\n",
 			    device_xname(sc->sc_dev), d, rreq->id));
@@ -543,7 +540,10 @@ ihidev_hid_command(struct ihidev_softc *sc, int hidcmd, void *arg, bool poll)
 
 		cmd[dataoff++] = report_len & 0xff;
 		cmd[dataoff++] = report_len >> 8;
-		cmd[dataoff] = rreq->id;
+		if (rreq->id != 0)
+			cmd[dataoff] = rreq->id;
+		else
+			cmdlen--;
 
 		finalcmd = kmem_zalloc(cmdlen + rreq->len, KM_NOSLEEP);
 		if (finalcmd == NULL) {
@@ -985,7 +985,7 @@ ihidev_work(struct work *wk, void *arg)
 		cv_broadcast(&sc->sc_reset_cv);
 		goto out;
 	}
-	if (!psize || psize > sc->sc_isize) {
+	if (psize < 2 + (sc->sc_nrepid != 1) || psize > sc->sc_isize) {
 		DPRINTF(("%s: %s: invalid packet size (%d vs. %d)\n",
 		    device_xname(sc->sc_dev), __func__, psize, sc->sc_isize));
 		goto out;
