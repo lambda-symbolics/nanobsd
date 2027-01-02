@@ -141,6 +141,9 @@
     (set-current-buffer a)
     (wait-for 15 (lambda () (loaded-p a)))
     (check "the other buffer loads its page when it is shown" (loaded-p a)))
+  ;; The sleep lets late load events arrive before the quit. A load event
+  ;; after the quit stops the test, because Nyxt runs from the REPL here.
+  (sleep 3)
   (nyxt:quit)
   (sleep 3))
 
@@ -156,6 +159,7 @@
            (and a b (= 3 (length (buffer-list)))))
     (wait-for 15 (lambda () (loaded-p c)))
     (check "the restored buffers wait" (and (waiting-p a) (waiting-p b))))
+  (sleep 3)
   (nyxt:quit)
   (sleep 3))
 
