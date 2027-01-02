@@ -220,6 +220,7 @@ ihidev_attach(device_t parent, device_t self, void *aux)
 	}
 	sc->sc_ibuf = kmem_zalloc(sc->sc_isize, KM_SLEEP);
 	if (!ihidev_intr_init(sc)) {
+		ihidev_intr_fini(sc);
 		return;
 	}
 
@@ -797,6 +798,13 @@ ihidev_intr_init(struct ihidev_softc *sc)
 	struct acpi_resources res;
 	ACPI_STATUS rv;
 	char buf[100];
+	void *ih;
+
+	if (workqueue_create(&sc->sc_wq, device_xname(sc->sc_dev), ihidev_work,
+	    sc, PRI_NONE, IPL_TTY, WQ_MPSAFE)) {
+		aprint_error_dev(sc->sc_dev, "can't establish workqueue\n");
+		return false;
+	}
 
 	rv = acpi_resource_parse(sc->sc_dev, hdl, "_CRS", &res,
 	    &acpi_resource_parse_ops_quiet);
@@ -821,12 +829,13 @@ ihidev_intr_init(struct ihidev_softc *sc)
 
 	acpi_resource_cleanup(&res);
 
-	sc->sc_ih = acpi_intr_establish(sc->sc_dev, sc->sc_phandle, IPL_TTY,
+	ih = acpi_intr_establish(sc->sc_dev, sc->sc_phandle, IPL_TTY,
 	    false, ihidev_intr, sc, device_xname(sc->sc_dev));
-	if (sc->sc_ih == NULL) {
+	if (ih == NULL) {
 		aprint_error_dev(sc->sc_dev, "can't establish interrupt\n");
 		return false;
 	}
+	atomic_store_release(&sc->sc_ih, ih);
 	aprint_normal_dev(sc->sc_dev, "interrupting at %s\n",
 	    acpi_intr_string(sc->sc_ih, buf, sizeof(buf)));
 
@@ -850,30 +859,23 @@ try_gpioint:
 			return false;
 		}
 
-		sc->sc_ih = gpio_intr_establish(sc->sc_ih_gpio,
+		sc->sc_intr_type = (irqmode & GPIO_INTR_LEVEL_MASK) ?
+		    IST_LEVEL : IST_EDGE;
+		ih = gpio_intr_establish(sc->sc_ih_gpio,
 		    &sc->sc_ih_gpiomap, 0, IPL_VM, irqmode, ihidev_intr, sc);
-		if (sc->sc_ih == NULL) {
+		if (ih == NULL) {
+			gpio_pin_unmap(sc->sc_ih_gpio, &sc->sc_ih_gpiomap);
 			aprint_error_dev(sc->sc_dev,
 			    "can't establish gpio interrupt\n");
 			return false;
 		}
-
-		sc->sc_intr_type = (irqmode & GPIO_INTR_LEVEL_MASK) ?
-		    IST_LEVEL : IST_EDGE;
+		atomic_store_release(&sc->sc_ih, ih);
 
 		gpio_intr_str(sc->sc_ih_gpio, &sc->sc_ih_gpiomap, 0,
 		    irqmode, buf, sizeof(buf));
 		aprint_normal_dev(sc->sc_dev, "interrupting at %s\n", buf);
 	}
 #endif
-
-	if (workqueue_create(&sc->sc_wq, device_xname(sc->sc_dev), ihidev_work,
-		sc, PRI_NONE, IPL_TTY, WQ_MPSAFE)) {
-		aprint_error_dev(sc->sc_dev,
-		    "can't establish workqueue\n");
-		return false;
-	}
-	sc->sc_work_pending = 0;
 
 	return true;
 #else
@@ -887,16 +889,23 @@ ihidev_intr_fini(struct ihidev_softc *sc)
 {
 #if NACPICA > 0
 	if (sc->sc_ih != NULL) {
+		mutex_enter(&sc->sc_lock);
+		sc->sc_suspended = true;
+		mutex_exit(&sc->sc_lock);
 		if (sc->sc_ih_gpio != NULL) {
 #if NGPIO > 0
 			gpio_intr_disestablish(sc->sc_ih_gpio, sc->sc_ih);
+			gpio_pin_unmap(sc->sc_ih_gpio, &sc->sc_ih_gpiomap);
 #endif
 		} else {
 			acpi_intr_disestablish(sc->sc_ih);
 		}
+		sc->sc_ih = NULL;
 	}
 	if (sc->sc_wq != NULL) {
+		workqueue_wait(sc->sc_wq, &sc->sc_work);
 		workqueue_destroy(sc->sc_wq);
+		sc->sc_wq = NULL;
 	}
 #endif
 }
@@ -937,13 +946,14 @@ ihidev_intr(void *arg)
 {
 	struct ihidev_softc * const sc = arg;
 
-	/*
-	 * Schedule our work.  If we're using a level-triggered
-	 * interrupt, we have to mask it off while we wait for service.
-	 */
-	if (atomic_swap_uint(&sc->sc_work_pending, 1) == 0)
+	/* The interrupt may already be pending at establishment. */
+	if (atomic_load_acquire(&sc->sc_ih) == NULL)
+		return 0;
+	if (atomic_swap_uint(&sc->sc_work_pending, 1) == 0) {
+		/* The worker can finish and unmask on another CPU immediately. */
+		ihidev_intr_mask(sc);
 		workqueue_enqueue(sc->sc_wq, &sc->sc_work, NULL);
-	ihidev_intr_mask(sc);
+	}
 
 	return 1;
 }
@@ -986,7 +996,8 @@ ihidev_work(struct work *wk, void *arg)
 		cv_broadcast(&sc->sc_reset_cv);
 		goto out;
 	}
-	if (psize < 2 + (sc->sc_nrepid != 1) || psize > sc->sc_isize) {
+	/* A report must contain data after the length and optional ID. */
+	if (psize <= 2 + (sc->sc_nrepid != 1) || psize > sc->sc_isize) {
 		DPRINTF(("%s: %s: invalid packet size (%d vs. %d)\n",
 		    device_xname(sc->sc_dev), __func__, psize, sc->sc_isize));
 		goto out;
