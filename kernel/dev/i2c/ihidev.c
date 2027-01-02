@@ -1003,6 +1003,11 @@ ihidev_work(struct work *wk, void *arg)
 
 	mutex_enter(&sc->sc_lock);
 	if (sc->sc_suspended) {
+		/*
+		 * Masks are counted.  Undo the mask of ihidev_intr.  The mask
+		 * of ihidev_suspend stays until ihidev_resume.
+		 */
+		ihidev_intr_unmask(sc);
 		mutex_exit(&sc->sc_lock);
 		return;
 	}
