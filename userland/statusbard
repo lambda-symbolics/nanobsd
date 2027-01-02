@@ -21,8 +21,16 @@ sample_slow() {
 	# envstat evaluates ACPI methods for the battery and temperatures.
 	# Keep both sections in memory. An empty failed probe must not leave
 	# stale data for a disconnected network or a removed battery.
-	snapshot=$(echo '@sensors'; envstat 2>/dev/null
-	           echo '@wifi'; ifconfig iwx0 2>/dev/null)
+	# Each probe is the only command of its substitution, so sh runs the
+	# probe in place of the subshell. A subshell has the command line of
+	# this daemon, and the pkill -f in the volume and network scripts
+	# would kill it.
+	sensors=$(envstat 2>/dev/null)
+	wifi=$(ifconfig iwx0 2>/dev/null)
+	snapshot="@sensors${sensors:+
+$sensors}
+@wifi${wifi:+
+$wifi}"
 }
 
 while :; do
