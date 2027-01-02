@@ -335,7 +335,7 @@ ihidev_suspend(device_t self, const pmf_qual_t *q)
 	ihidev_intr_mask(sc);
 #endif
 	if (sc->sc_refcnt > 0) {
-		printf("ihidev power off\n");
+		DPRINTF(("%s: power off\n", device_xname(self)));
 		if (ihidev_hid_command(sc, I2C_HID_CMD_SET_POWER,
 		    &I2C_HID_POWER_OFF, true))
 		aprint_error_dev(sc->sc_dev, "failed to power down\n");
@@ -350,9 +350,13 @@ ihidev_resume(device_t self, const pmf_qual_t *q)
 	struct ihidev_softc *sc = device_private(self);
 
 	mutex_enter(&sc->sc_lock);
-	if (sc->sc_refcnt > 0) {
-		printf("ihidev power reset\n");
-		ihidev_reset_locked(sc, true);
+	if (sc->sc_refcnt > 0 && ihidev_reset_locked(sc, true) != 0) {
+		/* On reset failure we sent SET_POWER(SLEEP). Wake and retry. */
+		if (ihidev_poweron(sc, true) != 0 ||
+		    ihidev_reset_locked(sc, true) != 0) {
+			mutex_exit(&sc->sc_lock);
+			return false;
+		}
 	}
 	sc->sc_suspended = false;
 #if NACPICA > 0
