@@ -195,6 +195,7 @@ struct imt_softc {
 static int	imt_match(device_t, cfdata_t, void *);
 static void	imt_attach(device_t, device_t, void *);
 static int	imt_detach(device_t, int);
+static void	imt_childdet(device_t, device_t);
 static void	imt_intr(struct ihidev *, void *, u_int);
 static void	imt_frame(struct imt_softc *, uint32_t);
 static void	imt_button(struct imt_softc *, uint32_t);
@@ -250,8 +251,8 @@ static const struct wsmouse_accessops imt_accessops = {
 	imt_disable,
 };
 
-CFATTACH_DECL_NEW(imt, sizeof(struct imt_softc), imt_match, imt_attach,
-    imt_detach, NULL);
+CFATTACH_DECL2_NEW(imt, sizeof(struct imt_softc), imt_match, imt_attach,
+    imt_detach, NULL, NULL, imt_childdet);
 
 /*
  * Return the physical length of the axis described by H in micrometres, or
@@ -1071,10 +1072,9 @@ static int
 imt_detach(device_t self, int flags)
 {
 	struct imt_softc *sc = device_private(self);
-	int error = 0;
+	int error;
 
-	if (sc->sc_wsmousedev != NULL)
-		error = config_detach(sc->sc_wsmousedev, flags);
+	error = config_detach_children(self, flags);
 	if (error != 0)
 		return error;
 
@@ -1085,6 +1085,16 @@ imt_detach(device_t self, int flags)
 	if (imt_instance == sc)
 		imt_instance = NULL;
 	return 0;
+}
+
+static void
+imt_childdet(device_t self, device_t child)
+{
+	struct imt_softc *sc = device_private(self);
+
+	KASSERT(sc->sc_wsmousedev == child);
+	imt_disable(sc);
+	sc->sc_wsmousedev = NULL;
 }
 
 /* Return the uptime in milliseconds.  The value wraps after 49 days. */
