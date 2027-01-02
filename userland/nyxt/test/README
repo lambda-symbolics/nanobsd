@@ -26,6 +26,11 @@ on the laptop and run the scripts as root from there.
   test starts Nyxt three times with local pages. It checks the session file,
   the rule for title changes, the restored buffers, which buffers load at
   startup, and a start with a URL.
+- run-pinch-test.sh starts Nyxt from the source with pinch-test.lisp. The
+  test makes a touchpad pinch in the Firefox window. The pinch is sent by
+  nsIDOMWindowUtils through Marionette. The test checks that the pinch zooms
+  the page as in Firefox and does not run a Nyxt command. It also checks that
+  a wheel click with the Control key held runs zoom-page.
 - yt-dump.mjs and yt-filter-check.sh test the uBlock rules for YouTube Shorts
   and Playables on a workstation with Chromium and node. yt-dump.mjs renders
   a YouTube page and writes the DOM to a file. yt-filter-check.sh counts the
