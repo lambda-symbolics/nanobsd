@@ -892,9 +892,9 @@ imt_resume(device_t self, const pmf_qual_t *qual)
 {
 	struct imt_softc *sc = device_private(self);
 
-	if (sc->sc_enabled)
-		(void)imt_ptp_init(sc);
-	return true;
+	if (!sc->sc_enabled)
+		return true;
+	return imt_ptp_init(sc) == 0;
 }
 
 /*
