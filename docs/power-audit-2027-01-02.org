@@ -107,6 +107,44 @@ a failed commit are spaced at least a second apart.
   I used simulated hardware for PCI and firmware failure paths, Wi-Fi
   filter commands and I2C HID interrupts.
 
+* Review fixes
+
+I reviewed the branch before the merge. These follow-up commits fix the
+problems that I found.
+
+- A failed resume of =ihidev=, =imt= or =dwiic= no longer marks the
+  device as failed. The device stays in use, so the next suspend and
+  resume tries the setup again.
+- The =ihidev= worker undoes its interrupt mask if it finds the device
+  suspended. Before, the touchpad could stay masked after a resume.
+- =dwiic= clears the PME enable bit when it sets a PCI power state, as the
+  old code did.
+- The power resources in =_PRW= are only powered for devices armed for
+  wake. On the Nano, =_PRW= of the PCH xHCI contains =PUBS=, the USB power
+  of the EC. That xHCI is not armed, so =PUBS= stays off during suspend.
+  Only the power button and the lid are armed. Their =_PRW= methods
+  contain no power resources.
+- The remote callout compensation counts the time that the LAPIC credits
+  from before the idle entry. Before, a remote timeout could expire one
+  tick early. =tests/callout-remote.sh= covers the credit.
+- Sysctl handlers that change the route timer queues take the kernel
+  lock. Without =NET_MPSAFE=, =RT_WLOCK= does nothing, and the timer
+  worker runs under the kernel lock.
+- =bta2dpd= does not pace packets from a device such as =pad(4)=. A backlog
+  after a stall is sent at once. Before, the backlog stayed as latency.
+- =bta2dpd= watches the source again after the sink refuses to start. It
+  asks again after silence and then sound.
+- =statusbard= runs each probe as the only command of its substitution.
+  The =pkill -f= of the volume, microphone, AC and network scripts matched
+  the old probe subshell and killed it.
+- =usb on= resumes =xhci0= if only a Thunderbolt function of the TCSS
+  fails to power up. The failed function stays pending for the next
+  =usb on=.
+
+A power button press during suspend entry or resume wakes the laptop. It
+does not reach =powerd=, so it does not shut the laptop down after the
+thaw.
+
 * What to check on the Nano
 
 The guest had virtual networking. Wi-Fi association across lid close,
