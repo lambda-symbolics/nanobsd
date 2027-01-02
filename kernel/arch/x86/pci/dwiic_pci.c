@@ -226,10 +226,13 @@ dwiic_pci_set_state(struct pci_dwiic_softc *sc, pcireg_t state)
 	if ((pmcsr & PCI_PMCSR_STATE_MASK) == state)
 		return true;
 
-	/* Preserve wake enables without acknowledging a pending PME. */
+	/*
+	 * Clear the wake enable, as the bare state value written before did.
+	 * A pending PME is not acknowledged.
+	 */
 	DPRINTF(("%s: PMCSR 0x%x -> D%u\n",
 	    device_xname(sc->sc_dwiic.sc_dev), pmcsr, state));
-	pmcsr &= ~(PCI_PMCSR_STATE_MASK | PCI_PMCSR_PME_STS);
+	pmcsr &= ~(PCI_PMCSR_STATE_MASK | PCI_PMCSR_PME_STS | PCI_PMCSR_PME_EN);
 	pci_conf_write(sc->sc_pc, sc->sc_ptag, sc->sc_pmcsr, pmcsr | state);
 	DELAY(10000);
 	pmcsr = pci_conf_read(sc->sc_pc, sc->sc_ptag, sc->sc_pmcsr);
