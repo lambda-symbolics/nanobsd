@@ -1,0 +1,58 @@
+#+title: Kernel 257 panic: softints stuck for 16 seconds
+
+* The event
+
+On 2027-01-02 at 13:25 the Nano stopped responding for about 20 seconds and
+then rebooted. The panic message was "cpu0: softints stuck for 16 seconds".
+The message is printed by the heartbeat check of NetBSD. The crash dump is
+/var/crash/netbsd.31.core.gz. The symbols of kernel 257 are in
+/usr/src/sys/arch/amd64/compile/GENERIC/netbsd.gdb from that build.
+
+The only other message before the panic was printed 15 seconds earlier:
+
+: iwx0: multicast filter of 4 groups refused (error 35)
+
+Error 35 is EWOULDBLOCK. It is returned by tsleep in iwx_send_cmd if the
+firmware reply does not arrive within 1 second. The message is not in the
+kept logs of earlier kernels.
+
+* What the dump shows
+
+- The clock soft interrupt thread of CPU 0 (softclk/0) waited for
+  softnet_lock in frag6_fasttimo. The callouts of CPU 0 and the heartbeat
+  soft interrupt did not run.
+- The network soft interrupt thread of CPU 0 (softnet/0) waited for
+  softnet_lock in ipintr.
+- A Firefox socket thread waited for softnet_lock in sopoll.
+- All three threads were woken at the panic, and softnet_lock was free in
+  the dump. The thread that held the lock was not found.
+- CPU 0 counted 1562 timer ticks after the last heartbeat soft interrupt.
+  The idle loop of CPU 0 worked normally.
+- About 167 threads were queued on CPU 0. They carry LW_WREBOOT, so they were
+  queued by suspendsched in the panic path. The queue is not the cause.
+- The interrupt of iwx0 is delivered only to CPU 0 (intrctl list).
+
+* The mechanism
+
+The firmware replies of iwx are handled by iwx_softintr, a SOFTINT_NET soft
+interrupt. It runs in the softnet thread of the CPU that takes the iwx
+interrupt, and that CPU is CPU 0.
+
+Multicast joins and leaves reach iwx_ioctl (SIOCADDMULTI, SIOCDELMULTI) from
+callers that can hold softnet_lock. Kernel 257 then sent the multicast
+filter and waited for the firmware reply inside the ioctl. If a packet
+arrives during that wait, softnet/0 waits for softnet_lock in ipintr. The
+reply cannot be handled while softnet/0 waits, so each firmware command ends
+only at its 1 second timeout. The softclk/0 thread also waits for
+softnet_lock, and the heartbeat panics after 15 seconds.
+
+The iwx_send_cmd sleep uses PCATCH. suspendsched in the panic path can wake
+the waiting thread, which explains the free lock in the dump.
+
+* The fix in kernel 258
+
+The multicast filter is sent by mcast_task on the newstate task queue of the
+driver. The ioctl only queues the task, and the caller does not wait for the
+firmware. The SIOCSIFFLAGS refresh of kernel 257 queues the same task. The
+task sends nothing unless the interface is associated and no state change
+is requested.

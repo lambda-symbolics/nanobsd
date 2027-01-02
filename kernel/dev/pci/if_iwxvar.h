@@ -548,6 +548,7 @@ struct iwx_softc {
 	int			ns_arg;
 	struct iwx_task		uapsd_task;	/* LISPBSD: U-APSD fallback */
 	struct iwx_task		ba_task;	/* LISPBSD: Rx Block Ack setup */
+	struct iwx_task		mcast_task;	/* LISPBSD: multicast filter update */
 	struct iwx_uapsd_diag	sc_uapsd;	/* LISPBSD: U-APSD state */
 	int			sc_mcast_count;	/* LISPBSD: groups in filter */
 	int			sc_mcast_pass_all; /* LISPBSD: filter passes all */

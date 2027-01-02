@@ -620,6 +620,7 @@ static void	iwx_uapsd_request_off(struct iwx_softc *, int);
 static void	iwx_add_task(struct iwx_softc *, struct iwx_taskq *,
 		    struct iwx_task *);
 static void	iwx_uapsd_task(void *);
+static void	iwx_mcast_task(void *);
 static void	iwx_uapsd_note_assoc(struct iwx_softc *, struct iwx_node *);
 static int	iwx_sf_config(struct iwx_softc *, int);
 static int	iwx_allow_mcast(struct iwx_softc *);
@@ -10235,6 +10236,30 @@ iwx_allow_mcast(struct iwx_softc *sc)
 	return err;
 }
 
+/*
+ * LISPBSD: Send the multicast filter of the joined groups if the
+ * interface is associated and no state change is requested.
+ */
+static void
+iwx_mcast_task(void *arg)
+{
+	struct iwx_softc *sc = arg;
+	struct ieee80211com *ic = &sc->sc_ic;
+	int err, s = splnet();
+
+	if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0 &&
+	    (sc->sc_flags & IWX_FLAG_MAC_ACTIVE) != 0 &&
+	    ic->ic_state == IEEE80211_S_RUN &&
+	    sc->ns_nstate == IEEE80211_S_RUN) {
+		err = iwx_allow_mcast(sc);
+		if (err)
+			printf("%s: multicast filter update failed "
+			    "(error %d)\n", DEVNAME(sc), err);
+	}
+	iwx_refcnt_rele_wake(sc);
+	splx(s);
+}
+
 static int
 iwx_init_locked(struct ifnet *ifp)
 {
@@ -10411,6 +10436,7 @@ iwx_stop_locked(struct ifnet *ifp)
 	iwx_del_task(sc, sc->sc_nswq, &sc->newstate_task);
 	iwx_del_task(sc, sc->sc_nswq, &sc->uapsd_task);
 	iwx_del_task(sc, sc->sc_nswq, &sc->ba_task);
+	iwx_del_task(sc, sc->sc_nswq, &sc->mcast_task);
 	if (ifp->if_flags & IFF_RUNNING) {
 		/* Drop the base reference taken by iwx_init() and wait. */
 		iwx_refcnt_finalize(sc, "iwxstop");
@@ -10562,7 +10588,7 @@ iwx_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 			    (sc->sc_flags & IWX_FLAG_MAC_ACTIVE) != 0 &&
 			    sc->sc_mcast_pass_all != iwx_pass_all_mcast(ifp)) {
 				/* if_flags_set may have changed PROMISC already. */
-				err = iwx_allow_mcast(sc);
+				iwx_add_task(sc, sc->sc_nswq, &sc->mcast_task);
 			}
 		} else {
 			if (ifp->if_flags & IFF_RUNNING)
@@ -10577,12 +10603,20 @@ iwx_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 		    ether_addmulti(sa, &sc->sc_ec) :
 		    ether_delmulti(sa, &sc->sc_ec);
 		if (err == ENETRESET) {
-			/* LISPBSD: the joined groups changed. */
+			/*
+			 * LISPBSD: The joined groups changed. Callers can hold
+			 * softnet_lock. The firmware reply is handled by a
+			 * network soft interrupt. That soft interrupt can wait
+			 * for softnet_lock, so a wait for the reply here can
+			 * only end at the timeout. The filter is sent by a task
+			 * on the newstate queue. That queue does not run a task
+			 * during a state change.
+			 */
 			err = 0;
 			if ((ifp->if_flags & IFF_RUNNING) != 0 &&
 			    ic->ic_state == IEEE80211_S_RUN &&
 			    (sc->sc_flags & IWX_FLAG_MAC_ACTIVE) != 0)
-				err = iwx_allow_mcast(sc);
+				iwx_add_task(sc, sc->sc_nswq, &sc->mcast_task);
 		}
 		break;
 
@@ -12836,6 +12870,7 @@ iwx_attach(device_t parent, device_t self, void *aux)
 	iwx_task_set(&sc->newstate_task, iwx_newstate_task, sc);
 	iwx_task_set(&sc->uapsd_task, iwx_uapsd_task, sc);
 	iwx_task_set(&sc->ba_task, iwx_ba_task, sc);
+	iwx_task_set(&sc->mcast_task, iwx_mcast_task, sc);
 	for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
 		struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
 
