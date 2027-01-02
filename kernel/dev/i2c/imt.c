@@ -899,9 +899,11 @@ imt_resume(device_t self, const pmf_qual_t *qual)
 {
 	struct imt_softc *sc = device_private(self);
 
-	if (!sc->sc_enabled)
-		return true;
-	return imt_ptp_init(sc) == 0;
+	/* The next suspend and resume tries again, as the device stays in use. */
+	if (sc->sc_enabled && imt_ptp_init(sc) != 0)
+		aprint_error_dev(self,
+		    "failed to restore the Precision Touchpad mode\n");
+	return true;
 }
 
 /*

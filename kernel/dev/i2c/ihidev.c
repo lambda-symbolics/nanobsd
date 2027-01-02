@@ -354,8 +354,11 @@ ihidev_resume(device_t self, const pmf_qual_t *q)
 		/* On reset failure we sent SET_POWER(SLEEP). Wake and retry. */
 		if (ihidev_poweron(sc, true) != 0 ||
 		    ihidev_reset_locked(sc, true) != 0) {
-			mutex_exit(&sc->sc_lock);
-			return false;
+			/*
+			 * The device stays in use, so the next suspend and
+			 * resume tries the reset again.
+			 */
+			aprint_error_dev(sc->sc_dev, "failed to reset on resume\n");
 		}
 	}
 	sc->sc_suspended = false;

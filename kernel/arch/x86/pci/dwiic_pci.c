@@ -376,8 +376,16 @@ dwiic_pci_power(struct dwiic_softc *dwsc, bool power)
 	if (!power)
 		lpss_write(sc, LPSS_CLKGATE, LPSS_CLKGATE_CTRL_OFF);
 	if (!dwiic_pci_set_state(sc,
-	    power ? PCI_PMCSR_STATE_D0 : PCI_PMCSR_STATE_D3))
-		return false;
+	    power ? PCI_PMCSR_STATE_D0 : PCI_PMCSR_STATE_D3)) {
+		aprint_error_dev(dwsc->sc_dev, "failed to enter PCI D%d\n",
+		    power ? 0 : 3);
+		/*
+		 * A resume goes on, so that the next suspend and resume tries
+		 * again.  dwiic_suspend only reports a failed power down.
+		 */
+		if (!power)
+			return false;
+	}
 	if (power) {
 		/* The LPSS BAR is accessible only after restoring PCI D0. */
 		csr = pci_conf_read(sc->sc_pc, sc->sc_ptag, PCI_COMMAND_STATUS_REG);
