@@ -26,6 +26,11 @@ on the laptop and run the scripts as root from there.
   test starts Nyxt three times with local pages. It checks the session file,
   the rule for title changes, the restored buffers, which buffers load at
   startup, and a start with a URL.
+- run-small-web-test.sh starts Nyxt from the source with small-web-test.lisp
+  and the configuration of the laptop. The test starts Nyxt twice. It checks
+  that each start opens Kagi Small Web in one new buffer, and that the buffer
+  is shown if Nyxt starts without a URL. It also checks that a URL given at
+  startup stays shown. The test needs the network.
 - run-pinch-test.sh starts Nyxt from the source with pinch-test.lisp. The
   test makes a touchpad pinch in the Firefox window. The pinch is sent by
   nsIDOMWindowUtils through Marionette. The test checks that the pinch zooms

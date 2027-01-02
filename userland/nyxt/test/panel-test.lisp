@@ -18,6 +18,9 @@
 
 (in-package :nyxt-user)
 
+;;; The test does not open Kagi Small Web at startup. See the configuration.
+(defvar *small-web-url* nil)
+
 (defvar *dir* "/var/tmp/ngtest/")
 
 (defvar *failures* 0)

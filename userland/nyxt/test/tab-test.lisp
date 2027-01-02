@@ -21,6 +21,9 @@
 
 (in-package :nyxt-user)
 
+;;; The test does not open Kagi Small Web at startup. See the configuration.
+(defvar *small-web-url* nil)
+
 (load (merge-pathnames "marionette.lisp" *load-truename*))
 
 (defvar *pages* "/var/tmp/ngtest/tabs/")

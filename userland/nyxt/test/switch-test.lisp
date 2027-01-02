@@ -17,6 +17,9 @@
 
 (in-package :nyxt-user)
 
+;;; The test does not open Kagi Small Web at startup. See the configuration.
+(defvar *small-web-url* nil)
+
 (defvar *pages* "/var/tmp/ngtest/switch/")
 
 (defvar *titles* '("Alpha" "Beta" "Nyxt manual"))
