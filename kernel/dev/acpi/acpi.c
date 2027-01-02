@@ -3353,6 +3353,7 @@ struct acpi_adr_pwr {
 	bool			ap_saved;	/* ap_conf holds the config space */
 	pci_chipset_tag_t	ap_pc;
 	pcitag_t		ap_tag;
+	pcireg_t		ap_id;		/* function whose config was saved */
 	struct pci_conf_state	ap_conf;
 };
 
@@ -3389,21 +3390,29 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 	if (state == ACPI_STATE_D0) {
 		for (i = 0; i < n; i++) {
 			ap = &table[i];
-			if (ap->ap_changed == NULL)
+			if (ap->ap_changed == NULL) {
+				ap->ap_state = ADRPWR_ON;
 				continue;
+			}
 			ok = acpi_power_set(ap->ap_changed, ap->ap_previous);
 			if (!ok || acpi_sleep_trace)
 				aprint_normal_dev(sc->sc_dev,
 				    "%s: restore adr=0x%x D%d -> %d\n", what,
 				    ap->ap_adr, ap->ap_previous, (int)ok);
+			if (!ok) {
+				ap->ap_state = ADRPWR_FAILED;
+				continue;
+			}
 			if (ap->ap_saved) {
 				id = pci_conf_read(ap->ap_pc, ap->ap_tag,
 				    PCI_ID_REG);
-				if (id == 0xffffffff || id == 0) {
+				if (id != ap->ap_id) {
 					aprint_error_dev(sc->sc_dev,
-					    "%s: adr=0x%x absent after D0 "
-					    "(id 0x%x), config not restored\n",
-					    what, ap->ap_adr, id);
+					    "%s: adr=0x%x ID 0x%x after D0, "
+					    "expected 0x%x, config not restored\n",
+					    what, ap->ap_adr, id, ap->ap_id);
+					ap->ap_state = ADRPWR_FAILED;
+					continue;
 				} else {
 					struct acpi_devnode *rad;
 					device_t rdv;
@@ -3430,9 +3439,8 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 				ap->ap_saved = false;
 			}
 			ap->ap_changed = NULL;
+			ap->ap_state = ADRPWR_ON;
 		}
-		for (i = 0; i < n; i++)
-			table[i].ap_state = ADRPWR_ON;
 		return;
 	}
 
@@ -3538,6 +3546,7 @@ acpi_adr_power(struct acpi_softc *sc, const char *what,
 				id = pci_conf_read(ap->ap_pc, ap->ap_tag,
 				    PCI_ID_REG);
 				if (id != 0xffffffff && id != 0) {
+					ap->ap_id = id;
 					pci_conf_capture(ap->ap_pc, ap->ap_tag,
 					    &ap->ap_conf);
 					ap->ap_saved = true;
@@ -3603,6 +3612,17 @@ acpi_s2idle_powerdown(struct acpi_softc *sc, int state)
 	};
 
 	acpi_adr_power(sc, "s2idle", table, __arraycount(table), state);
+	if (state == ACPI_STATE_D0) {
+		/* Retry once after all other consumers have restored their rails. */
+		for (unsigned i = 0; i < __arraycount(table); i++) {
+			if (table[i].ap_changed == NULL)
+				continue;
+			acpi_adr_power(sc, "s2idle", &table[i], 1, state);
+			/* A PCI snapshot is valid only for this suspend cycle. */
+			table[i].ap_changed = NULL;
+			table[i].ap_saved = false;
+		}
+	}
 }
 
 /*
@@ -3700,9 +3720,16 @@ sysctl_hw_acpi_adr_group(SYSCTLFN_ARGS)
 		return 0;
 	if (acpi_freeze_in_progress())
 		return EBUSY;
-	*ag->ag_requested = t;
+	/* Keep failed restores pending so usb on can retry before drvctl. */
 	acpi_adr_power(acpi_softc, ag->ag_what, ag->ag_table, ag->ag_n,
 	    t ? ACPI_STATE_D3 : ACPI_STATE_D0);
+	if (t == 0) {
+		for (unsigned i = 0; i < ag->ag_n; i++) {
+			if (ag->ag_table[i].ap_changed != NULL)
+				return EIO;
+		}
+	}
+	*ag->ag_requested = t;
 	return 0;
 }
 
