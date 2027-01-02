@@ -318,7 +318,15 @@ acpi_wakedev_prepare(struct acpi_softc *sc, int state)
 		if (!AcpiGbl_ReducedHardware)
 			AcpiSetGpeWakeMask(ad->ad_wakedev->aw_handle,
 			    ad->ad_wakedev->aw_number, ACPI_GPE_ENABLE);
-		acpi_wakedev_power_set(ad, true);
+		/*
+		 * Only devices armed for wake need the power resources of
+		 * _PRW.  commit(S0) releases them after the wake.  The
+		 * resources of other devices keep the state set by the
+		 * firmware.  On the X1 Nano, PUBS (the USB power of the EC)
+		 * is in the _PRW of the PCH xHCI, which is not armed.
+		 */
+		if (ad->ad_wakedev->aw_enable)
+			acpi_wakedev_power_set(ad, true);
 		acpi_wakedev_method(ad, state);
 	}
 }
