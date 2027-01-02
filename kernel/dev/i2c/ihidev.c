@@ -236,7 +236,7 @@ ihidev_attach(device_t parent, device_t self, void *aux)
 	if (dev != NULL) {
 		for (repid = 0; repid < sc->sc_nrepid; repid++)
 			sc->sc_subdevs[repid] = device_private(dev);
-		return;
+		goto attached;
 	}
 
 	for (repid = 0; repid < sc->sc_nrepid; repid++) {
@@ -257,12 +257,13 @@ ihidev_attach(device_t parent, device_t self, void *aux)
 		sc->sc_subdevs[repid] = device_private(dev);
 	}
 
-	/* power down until we're opened */
-	if (ihidev_hid_command(sc, I2C_HID_CMD_SET_POWER, &I2C_HID_POWER_OFF,
-		false)) {
+attached:
+	/* A child can open the device during attachment. */
+	mutex_enter(&sc->sc_lock);
+	if (sc->sc_refcnt == 0 && ihidev_hid_command(sc, I2C_HID_CMD_SET_POWER,
+	    &I2C_HID_POWER_OFF, false))
 		aprint_error_dev(sc->sc_dev, "failed to power down\n");
-		return;
-	}
+	mutex_exit(&sc->sc_lock);
 	if (!pmf_device_register(self, ihidev_suspend, ihidev_resume))
 		aprint_error_dev(self, "couldn't establish power handler\n");
 }
