@@ -68,6 +68,7 @@ struct pci_dwiic_softc {
 	struct dwiic_softc	sc_dwiic;
 	pci_chipset_tag_t	sc_pc;
 	pcitag_t		sc_ptag;
+	int			sc_pmcsr;
 	struct acpi_devnode	*sc_acpinode;
 };
 
@@ -211,6 +212,30 @@ pci_dwiic_match(device_t parent, cfdata_t match, void *aux)
 	return pci_compatible_match(pa, compat_data);
 }
 
+static bool
+dwiic_pci_set_state(struct pci_dwiic_softc *sc, pcireg_t state)
+{
+	pcireg_t pmcsr;
+
+	if (sc->sc_pmcsr == 0)
+		return true;
+	pmcsr = pci_conf_read(sc->sc_pc, sc->sc_ptag, sc->sc_pmcsr);
+	if (pmcsr == (pcireg_t)-1)
+		return false;
+	/* The PCI bus driver normally restores D0 before dwiic_resume. */
+	if ((pmcsr & PCI_PMCSR_STATE_MASK) == state)
+		return true;
+
+	/* Preserve wake enables without acknowledging a pending PME. */
+	DPRINTF(("%s: PMCSR 0x%x -> D%u\n",
+	    device_xname(sc->sc_dwiic.sc_dev), pmcsr, state));
+	pmcsr &= ~(PCI_PMCSR_STATE_MASK | PCI_PMCSR_PME_STS);
+	pci_conf_write(sc->sc_pc, sc->sc_ptag, sc->sc_pmcsr, pmcsr | state);
+	DELAY(10000);
+	pmcsr = pci_conf_read(sc->sc_pc, sc->sc_ptag, sc->sc_pmcsr);
+	return pmcsr != (pcireg_t)-1 && (pmcsr & PCI_PMCSR_STATE_MASK) == state;
+}
+
 void
 pci_dwiic_attach(device_t parent, device_t self, void *aux)
 {
@@ -222,6 +247,7 @@ pci_dwiic_attach(device_t parent, device_t self, void *aux)
 	pcireg_t memtype;
 	pcireg_t csr;
 	uint32_t caps;
+	int pmcap;
 
 	sc->sc_dwiic.sc_dev = self;
 	sc->sc_dwiic.sc_power = dwiic_pci_power;
@@ -230,19 +256,13 @@ pci_dwiic_attach(device_t parent, device_t self, void *aux)
 	sc->sc_pc = pa->pa_pc;
 	sc->sc_ptag = pa->pa_tag;
 
-	/*
-	 * LISPBSD: on Tiger Lake the firmware may leave the LPSS I2C
-	 * controllers powered down (D3) with an unassigned BAR, so wake
-	 * to D0 before touching any registers.  PM capability is at 0x80,
-	 * PMCSR at 0x84 on these parts.
-	 */
-	{
-		pcireg_t pmcsr = pci_conf_read(pa->pa_pc, pa->pa_tag, 0x84);
-		if ((pmcsr & 0x3) != 0) {
-			pci_conf_write(pa->pa_pc, pa->pa_tag, 0x84,
-			    pmcsr & ~(pcireg_t)0x3);
-			delay(10000);
-		}
+	/* Firmware can leave the I2C controller in D3 with no BAR assigned. */
+	if (pci_get_capability(sc->sc_pc, sc->sc_ptag, PCI_CAP_PWRMGMT,
+	    &pmcap, NULL))
+		sc->sc_pmcsr = pmcap + PCI_PMCSR;
+	if (!dwiic_pci_set_state(sc, PCI_PMCSR_STATE_D0)) {
+		aprint_error_dev(self, "failed to enter D0\n");
+		return;
 	}
 
 	/* register access not enabled by BIOS */
@@ -290,7 +310,8 @@ pci_dwiic_attach(device_t parent, device_t self, void *aux)
 		aprint_error(": can't map register space\n");
 		goto out;
 	}
-	dwiic_pci_power(&sc->sc_dwiic, 1);
+	if (!dwiic_pci_power(&sc->sc_dwiic, true))
+		goto out;
 
 	caps = lpss_read(sc, LPSS_CAP);
 
@@ -354,21 +375,14 @@ dwiic_pci_power(struct dwiic_softc *dwsc, bool power)
 {
 	struct pci_dwiic_softc *sc = container_of(dwsc, struct pci_dwiic_softc,
 	    sc_dwiic);
-	pcireg_t pmreg, csr;
+	pcireg_t csr;
 	uint32_t reset, rlo, rhi;
 
 	if (!power)
 		lpss_write(sc, LPSS_CLKGATE, LPSS_CLKGATE_CTRL_OFF);
-	if (pci_get_capability(sc->sc_pc, sc->sc_ptag, PCI_CAP_PWRMGMT,
-	    &pmreg, NULL)) {
-		DPRINTF(("%s: power status 0x%x", device_xname(dwsc->sc_dev),
-		    pci_conf_read(sc->sc_pc, sc->sc_ptag, pmreg + PCI_PMCSR)));
-		pci_conf_write(sc->sc_pc, sc->sc_ptag, pmreg + PCI_PMCSR,
-		    power ? PCI_PMCSR_STATE_D0 : PCI_PMCSR_STATE_D3);
-		DELAY(10000); /* 10 milliseconds */
-		DPRINTF((" -> 0x%x\n",
-		    pci_conf_read(sc->sc_pc, sc->sc_ptag, pmreg + PCI_PMCSR)));
-	}
+	if (!dwiic_pci_set_state(sc,
+	    power ? PCI_PMCSR_STATE_D0 : PCI_PMCSR_STATE_D3))
+		return false;
 	if (power) {
 		/* The LPSS BAR is accessible only after restoring PCI D0. */
 		csr = pci_conf_read(sc->sc_pc, sc->sc_ptag, PCI_COMMAND_STATUS_REG);
