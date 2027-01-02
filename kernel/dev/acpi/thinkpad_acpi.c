@@ -1156,11 +1156,15 @@ thinkpad_battery_sysctl_charge_start(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
 	tp_sysctl_param_t *sp = node.sysctl_data;
+	uint32_t val;
 	int charge_start;
 	int err;
 
-	charge_start = thinkpad_call_method(sp->sp_dev,
-	    THINKPAD_GET_CHARGE_START, sp->sp_bat) & 0xff;
+	val = thinkpad_call_method(sp->sp_dev, THINKPAD_GET_CHARGE_START,
+	    sp->sp_bat);
+	if (val & THINKPAD_CALL_ERROR)
+		return EIO;
+	charge_start = val & 0xff;
 
 	node.sysctl_data = &charge_start;
 	err = sysctl_lookup(SYSCTLFN_CALL(&node));
@@ -1182,11 +1186,15 @@ thinkpad_battery_sysctl_charge_stop(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
 	tp_sysctl_param_t *sp = node.sysctl_data;
+	uint32_t val;
 	int charge_stop;
 	int err;
 
-	charge_stop = thinkpad_call_method(sp->sp_dev,
-	    THINKPAD_GET_CHARGE_STOP, sp->sp_bat) & 0xff;
+	val = thinkpad_call_method(sp->sp_dev, THINKPAD_GET_CHARGE_STOP,
+	    sp->sp_bat);
+	if (val & THINKPAD_CALL_ERROR)
+		return EIO;
+	charge_stop = val & 0xff;
 
 	if (charge_stop == 0)
 		charge_stop = 100;
@@ -1214,11 +1222,15 @@ thinkpad_battery_sysctl_charge_inhibit(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
 	tp_sysctl_param_t *sp = node.sysctl_data;
+	uint32_t val;
 	bool charge_inhibit;
 	int err;
 
-	charge_inhibit = thinkpad_call_method(sp->sp_dev,
-	    THINKPAD_GET_CHARGE_INHIBIT, sp->sp_bat) & 0x01;
+	val = thinkpad_call_method(sp->sp_dev, THINKPAD_GET_CHARGE_INHIBIT,
+	    sp->sp_bat);
+	if (val & THINKPAD_CALL_ERROR)
+		return EIO;
+	charge_inhibit = val & 0x01;
 
 	node.sysctl_data = &charge_inhibit;
 	err = sysctl_lookup(SYSCTLFN_CALL(&node));
@@ -1237,11 +1249,15 @@ thinkpad_battery_sysctl_force_discharge(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
 	tp_sysctl_param_t *sp = node.sysctl_data;
+	uint32_t val;
 	bool force_discharge;
 	int err;
 
-	force_discharge = thinkpad_call_method(sp->sp_dev,
-	    THINKPAD_GET_FORCE_DISCHARGE, sp->sp_bat) & 0x01;
+	val = thinkpad_call_method(sp->sp_dev, THINKPAD_GET_FORCE_DISCHARGE,
+	    sp->sp_bat);
+	if (val & THINKPAD_CALL_ERROR)
+		return EIO;
+	force_discharge = val & 0x01;
 
 	node.sysctl_data = &force_discharge;
 	err = sysctl_lookup(SYSCTLFN_CALL(&node));
