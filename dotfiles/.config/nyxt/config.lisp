@@ -56,12 +56,30 @@
                  :ui-spacing-scale 0.6)
   "The theme of Nyxt on LispBSD.")
 
+;;; Each start of Nyxt opens Kagi Small Web in a new buffer, in addition to the
+;;; buffers of the last session. Kagi Small Web shows a random post of a
+;;; personal website.
+
+(defvar *small-web-url* "https://kagi.com/smallweb"
+  "The URL of Kagi Small Web, or NIL. Each request of the URL is redirected to a
+random post. If the value is NIL, no buffer is opened.")
+
+(defun open-small-web (browser)
+  "Open `*small-web-url*' in a new buffer if it is not NIL. The buffer is shown
+if Nyxt was started without URLs. BROWSER is not used."
+  (declare (ignore browser))
+  (when *small-web-url*
+    (let ((buffer (make-buffer :url (url *small-web-url*))))
+      (unless (getf *options* :urls)
+        (set-current-buffer buffer)))))
+
 (define-configuration browser
   ((theme *lispbsd-theme*)
    ;; The first search engine is the default.
    (search-engines (list (make-instance 'kagi-search-engine)
                          (make-instance 'ddg-search-engine)
-                         (make-instance 'wikipedia-search-engine)))))
+                         (make-instance 'wikipedia-search-engine)))
+   (after-startup-hook (hooks:add-hook %slot-value% 'open-small-web))))
 
 ;;; The status bar does not show the buttons that go back, go forward, reload
 ;;; and execute a command. The URL field takes a third of the width.
